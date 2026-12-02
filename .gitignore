@@ -1,0 +1,16 @@
+# Binaries
+myshell.exe
+myshell
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test / coverage artifacts
+*.test
+*.out
+coverage.txt
+
+# User runtime history
+.myshell_history
+.myshellrc

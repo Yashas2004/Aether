@@ -294,3 +294,119 @@ func (sh *Shell) ExpandHistory(line string) (string, bool, error) {
 }
 
 // Eval parses and executes a full command line (with chaining, pipelines, and redirections).
+func (sh *Shell) Eval(ctx context.Context, line string) int {
+	expanded, changed, err := sh.ExpandHistory(line)
+	if err != nil {
+		fmt.Fprintln(sh.Stderr, err)
+		sh.LastExitCode = 1
+		return 1
+	}
+	if changed {
+		fmt.Fprintln(sh.Stdout, expanded)
+		line = expanded
+	}
+
+	rawItems, err := parser.SplitChain(line)
+	if err != nil {
+		fmt.Fprintf(sh.Stderr, "myshell: %v\n", err)
+		sh.LastExitCode = 2
+		return 2
+	}
+	if len(rawItems) == 0 {
+		return sh.LastExitCode
+	}
+
+	runSegment := func(raw string) (int, bool) {
+		opts := parser.Options{
+			Lookup:   sh.LookupEnv,
+			LastExit: sh.LastExitCode,
+			CmdSubst: func(cmdStr string) (string, error) {
+				return sh.evalCommandSubst(ctx, cmdStr)
+			},
+		}
+		pl, parseErr := parser.ParsePipelineWithOptions(raw, opts)
+		if parseErr != nil {
+			fmt.Fprintf(sh.Stderr, "myshell: %v\n", parseErr)
+			sh.LastExitCode = 2
+			return 2, false
+		}
+		code := sh.execPipeline(ctx, pl)
+		sh.LastExitCode = code
+		return code, true
+	}
+
+	for i := 0; i < len(rawItems); i++ {
+		item := rawItems[i]
+		code, ok := runSegment(item.Raw)
+		if !ok {
+			return code
+		}
+		if sh.ShouldExit || ctx.Err() != nil {
+			return code
+		}
+		if i+1 >= len(rawItems) {
+			break
+		}
+		if item.Op == parser.ChainAnd && code != 0 {
+			return sh.continueChainAfterFailure(ctx, rawItems, i+1, runSegment)
+		}
+		if item.Op == parser.ChainOr && code == 0 {
+			return sh.continueChainAfterSuccess(ctx, rawItems, i+1, runSegment)
+		}
+	}
+	return sh.LastExitCode
+}
+
+func (sh *Shell) continueChainAfterFailure(ctx context.Context, items []parser.RawChainItem, idx int, runSegment func(string) (int, bool)) int {
+	for idx < len(items) {
+		op := items[idx-1].Op
+		if op == parser.ChainSeq || op == parser.ChainOr {
+			code, ok := runSegment(items[idx].Raw)
+			if !ok {
+				return code
+			}
+			if sh.ShouldExit || ctx.Err() != nil {
+				return code
+			}
+			if idx+1 < len(items) {
+				if items[idx].Op == parser.ChainAnd && code != 0 {
+					idx++
+					continue
+				}
+				if items[idx].Op == parser.ChainOr && code == 0 {
+					return sh.continueChainAfterSuccess(ctx, items, idx+1, runSegment)
+				}
+			}
+		}
+		idx++
+	}
+	return sh.LastExitCode
+}
+
+func (sh *Shell) continueChainAfterSuccess(ctx context.Context, items []parser.RawChainItem, idx int, runSegment func(string) (int, bool)) int {
+	for idx < len(items) {
+		op := items[idx-1].Op
+		if op == parser.ChainSeq || op == parser.ChainAnd {
+			code, ok := runSegment(items[idx].Raw)
+			if !ok {
+				return code
+			}
+			if sh.ShouldExit || ctx.Err() != nil {
+				return code
+			}
+			if idx+1 < len(items) {
+				if items[idx].Op == parser.ChainAnd && code != 0 {
+					return sh.continueChainAfterFailure(ctx, items, idx+1, runSegment)
+				}
+				if items[idx].Op == parser.ChainOr && code == 0 {
+					idx++
+					continue
+				}
+			}
+		}
+		idx++
+	}
+	return sh.LastExitCode
+}
+
+// ExecuteScript runs commands line-by-line from a script file (e.g., .myshellrc or source).

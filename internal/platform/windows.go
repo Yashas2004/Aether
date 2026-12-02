@@ -167,3 +167,59 @@ func TerminalWidth() int {
 }
 
 // GetDisks returns space usage for all active Windows drive letters.
+func GetDisks() ([]DiskInfo, error) {
+	r1, _, err := procGetLogicalDrives.Call()
+	if r1 == 0 {
+		return nil, fmt.Errorf("GetLogicalDrives failed: %w", err)
+	}
+	mask := uint32(r1)
+	var disks []DiskInfo
+	for i := 0; i < 26; i++ {
+		if mask&(1<<uint(i)) == 0 {
+			continue
+		}
+		drive := fmt.Sprintf("%c:\\", 'A'+i)
+		ptr, err := syscall.UTF16PtrFromString(drive)
+		if err != nil {
+			continue
+		}
+		driveTypeCode, _, _ := procGetDriveTypeW.Call(uintptr(unsafe.Pointer(ptr)))
+		var freeBytesAvail, totalBytes, totalFreeBytes uint64
+		ok, _, _ := procGetDiskFreeSpaceExW.Call(
+			uintptr(unsafe.Pointer(ptr)),
+			uintptr(unsafe.Pointer(&freeBytesAvail)),
+			uintptr(unsafe.Pointer(&totalBytes)),
+			uintptr(unsafe.Pointer(&totalFreeBytes)),
+		)
+		if ok == 0 {
+			continue
+		}
+		disks = append(disks, DiskInfo{
+			Mount:     drive,
+			Type:      driveTypeName(uint32(driveTypeCode)),
+			Total:     totalBytes,
+			Free:      totalFreeBytes,
+			Available: freeBytesAvail,
+		})
+	}
+	return disks, nil
+}
+
+func driveTypeName(code uint32) string {
+	switch code {
+	case 2:
+		return "Removable"
+	case 3:
+		return "Fixed"
+	case 4:
+		return "Network"
+	case 5:
+		return "CD-ROM"
+	case 6:
+		return "RAM"
+	default:
+		return "Unknown"
+	}
+}
+
+// GetMemoryAndUptime returns physical RAM stats and system uptime.

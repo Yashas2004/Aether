@@ -235,3 +235,72 @@ func SplitChain(line string) ([]RawChainItem, error) {
 }
 
 // scanCmdSubst finds the matching ')' for a $(...) starting at index start (pointing at '$').
+func scanCmdSubst(line string, start int) (string, int, error) {
+	depth := 1
+	inSingle := false
+	inDouble := false
+	n := len(line)
+	for i := start + 2; i < n; i++ {
+		ch := line[i]
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < n {
+				i++
+				continue
+			}
+			if ch == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case '\\':
+			if i+1 < n {
+				i++
+			}
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return line[start+2 : i], i, nil
+			}
+		}
+	}
+	return "", 0, fmt.Errorf("syntax error: unterminated command substitution '$('")
+}
+
+// ParsePipeline parses a single pipeline segment (no ';', '&&', '||') with variable, tilde, and glob expansion.
+func ParsePipeline(segment string, lookup EnvLookup, lastExit int) (Pipeline, error) {
+	return ParsePipelineWithOptions(segment, Options{Lookup: lookup, LastExit: lastExit})
+}
+
+// ParsePipelineWithOptions parses a single pipeline segment using full Options (including CmdSubst).
+func ParsePipelineWithOptions(segment string, opts Options) (Pipeline, error) {
+	tokens, err := tokenize(segment, opts)
+	if err != nil {
+		return Pipeline{}, err
+	}
+	if len(tokens) == 0 {
+		return Pipeline{}, nil
+	}
+	items, err := buildChain(tokens)
+	if err != nil {
+		return Pipeline{}, err
+	}
+	if len(items) == 0 {
+		return Pipeline{}, nil
+	}
+	return items[0].Pipeline, nil
+}
+
+// Parse parses a command line into chained pipelines, expanding variables, home tilde, and globs.

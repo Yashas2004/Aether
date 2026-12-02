@@ -719,3 +719,43 @@ func readDollarVar(line string, i int, opts Options) (string, int, error) {
 }
 
 // readPercentVar parses Windows-style %VAR% starting at index i.
+func readPercentVar(line string, i int, lookup EnvLookup) (string, int, bool) {
+	end := strings.IndexByte(line[i+1:], '%')
+	if end <= 0 {
+		return "", 0, false
+	}
+	name := line[i+1 : i+1+end]
+	for k := 0; k < len(name); k++ {
+		if !isVarChar(name[k]) {
+			return "", 0, false
+		}
+	}
+	if lookup != nil {
+		if val, ok := lookup(name); ok {
+			return val, end + 2, true
+		}
+	}
+	return "", end + 2, true
+}
+
+func isVarStart(b byte) bool {
+	return b == '_' || unicode.IsLetter(rune(b))
+}
+
+func isVarChar(b byte) bool {
+	return b == '_' || unicode.IsLetter(rune(b)) || unicode.IsDigit(rune(b))
+}
+
+func expandTilde(s string) string {
+	if s != "~" && !strings.HasPrefix(s, "~/") && !strings.HasPrefix(s, "~\\") {
+		return s
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return s
+	}
+	if s == "~" {
+		return home
+	}
+	return filepath.Join(home, s[2:])
+}

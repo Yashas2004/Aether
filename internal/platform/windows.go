@@ -240,3 +240,34 @@ func GetMemoryAndUptime() (MemoryInfo, error) {
 }
 
 // ListProcesses returns a snapshot of running Windows processes.
+func ListProcesses() ([]ProcessInfo, error) {
+	snap, _, err := procCreateToolhelp32Snap.Call(th32csSnapProcess, 0)
+	if snap == ^uintptr(0) || snap == 0 {
+		return nil, fmt.Errorf("CreateToolhelp32Snapshot failed: %w", err)
+	}
+	defer procCloseHandle.Call(snap)
+
+	var entry processEntry32W
+	entry.Size = uint32(unsafe.Sizeof(entry))
+
+	r1, _, err := procProcess32FirstW.Call(snap, uintptr(unsafe.Pointer(&entry)))
+	if r1 == 0 {
+		return nil, fmt.Errorf("Process32FirstW failed: %w", err)
+	}
+
+	var list []ProcessInfo
+	for {
+		list = append(list, ProcessInfo{
+			PID:     entry.ProcessID,
+			PPID:    entry.ParentProcessID,
+			Threads: entry.Threads,
+			Name:    syscall.UTF16ToString(entry.ExeFile[:]),
+		})
+		entry.Size = uint32(unsafe.Sizeof(entry))
+		r1, _, _ = procProcess32NextW.Call(snap, uintptr(unsafe.Pointer(&entry)))
+		if r1 == 0 {
+			break
+		}
+	}
+	return list, nil
+}

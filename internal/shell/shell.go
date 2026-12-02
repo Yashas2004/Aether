@@ -199,3 +199,20 @@ func (sh *Shell) ClearHistory() {
 }
 
 // LookupEnv resolves an environment variable (exact match, with case-insensitive fallback on Windows).
+func (sh *Shell) LookupEnv(name string) (string, bool) {
+	if val, ok := os.LookupEnv(name); ok {
+		return val, true
+	}
+	if runtime.GOOS == "windows" {
+		upper := strings.ToUpper(name)
+		for _, entry := range os.Environ() {
+			k, v, found := strings.Cut(entry, "=")
+			if found && strings.ToUpper(k) == upper {
+				return v, true
+			}
+		}
+	}
+	return "", false
+}
+
+// AddHistory records a non-empty command line into shell history.

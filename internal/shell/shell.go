@@ -216,3 +216,81 @@ func (sh *Shell) LookupEnv(name string) (string, bool) {
 }
 
 // AddHistory records a non-empty command line into shell history.
+func (sh *Shell) AddHistory(line string) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return
+	}
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if n := len(sh.History); n > 0 && sh.History[n-1] == trimmed {
+		return
+	}
+	sh.History = append(sh.History, trimmed)
+}
+
+// LoadHistory loads saved history lines from disk if present.
+func (sh *Shell) LoadHistory(path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line != "" {
+			sh.History = append(sh.History, line)
+		}
+	}
+}
+
+// SaveHistory persists the recent command history to disk.
+func (sh *Shell) SaveHistory(path string) error {
+	const maxHistory = 1000
+	sh.mu.RLock()
+	start := 0
+	if len(sh.History) > maxHistory {
+		start = len(sh.History) - maxHistory
+	}
+	content := strings.Join(sh.History[start:], "\n")
+	sh.mu.RUnlock()
+	if content != "" {
+		content += "\n"
+	}
+	return os.WriteFile(path, []byte(content), 0o600)
+}
+
+// ExpandHistory expands `!!` and `!n` references at the start of a command line.
+func (sh *Shell) ExpandHistory(line string) (string, bool, error) {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "!") || len(trimmed) < 2 {
+		return line, false, nil
+	}
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	if strings.HasPrefix(trimmed, "!!") {
+		if len(sh.History) == 0 {
+			return "", false, fmt.Errorf("history: no previous command")
+		}
+		rest := trimmed[2:]
+		return sh.History[len(sh.History)-1] + rest, true, nil
+	}
+	// Check !n (1-based index)
+	end := 1
+	for end < len(trimmed) && trimmed[end] >= '0' && trimmed[end] <= '9' {
+		end++
+	}
+	if end == 1 {
+		return line, false, nil
+	}
+	idx, err := strconv.Atoi(trimmed[1:end])
+	if err != nil || idx < 1 || idx > len(sh.History) {
+		return "", false, fmt.Errorf("history: event %s not found", trimmed[:end])
+	}
+	return sh.History[idx-1] + trimmed[end:], true, nil
+}
+
+// Eval parses and executes a full command line (with chaining, pipelines, and redirections).

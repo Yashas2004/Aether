@@ -425,3 +425,39 @@ func buildChain(tokens []token) ([]ChainItem, error) {
 
 	return items, nil
 }
+
+func tokenToRedirect(k tokenKind) RedirectKind {
+	switch k {
+	case tokIn:
+		return RedirectIn
+	case tokOut:
+		return RedirectOut
+	case tokAppend:
+		return RedirectAppend
+	case tokErrOut:
+		return RedirectErrOut
+	case tokErrAppend:
+		return RedirectErrAppend
+	case tokBothOut:
+		return RedirectBothOut
+	case tokErrToOut:
+		return RedirectErrToOut
+	case tokOutToErr:
+		return RedirectOutToErr
+	default:
+		return RedirectOut
+	}
+}
+
+func hasGlobChars(s string) bool {
+	return strings.ContainsAny(s, "*?[")
+}
+
+func isShellMeta(ch byte) bool {
+	switch ch {
+	case ' ', '\t', '"', '\'', '|', '&', ';', '<', '>', '$', '\\', '#':
+		return true
+	default:
+		return false
+	}
+}

@@ -103,3 +103,135 @@ type token struct {
 // SplitChain splits a command line on top-level unquoted ';', '&&', and '||' operators
 // without expanding variables or globs yet, so earlier statements (e.g. export) take effect
 // before later statements expand variables.
+func SplitChain(line string) ([]RawChainItem, error) {
+	var items []RawChainItem
+	var buf strings.Builder
+	inSingle := false
+	inDouble := false
+	pendingChain := false
+	n := len(line)
+
+	flush := func(op ChainOp) error {
+		raw := strings.TrimSpace(buf.String())
+		buf.Reset()
+		if raw == "" {
+			if op == ChainSeq && !pendingChain {
+				return nil
+			}
+			return fmt.Errorf("syntax error: unexpected operator")
+		}
+		items = append(items, RawChainItem{Raw: raw, Op: op})
+		pendingChain = (op == ChainAnd || op == ChainOr)
+		return nil
+	}
+
+	for i := 0; i < n; i++ {
+		ch := line[i]
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
+			}
+			buf.WriteByte(ch)
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < n && (line[i+1] == '"' || line[i+1] == '\\') {
+				buf.WriteByte(ch)
+				buf.WriteByte(line[i+1])
+				i++
+				continue
+			}
+			if ch == '$' && i+1 < n && line[i+1] == '(' {
+				_, endIdx, err := scanCmdSubst(line, i)
+				if err != nil {
+					return nil, err
+				}
+				buf.WriteString(line[i : endIdx+1])
+				i = endIdx
+				continue
+			}
+			if ch == '"' {
+				inDouble = false
+			}
+			buf.WriteByte(ch)
+			continue
+		}
+
+		// Outside quotes.
+		if ch == '#' && strings.TrimSpace(buf.String()) == "" {
+			break
+		}
+		if ch == '#' && i > 0 && (line[i-1] == ' ' || line[i-1] == '\t') {
+			break
+		}
+
+		switch ch {
+		case '\'':
+			inSingle = true
+			buf.WriteByte(ch)
+		case '"':
+			inDouble = true
+			buf.WriteByte(ch)
+		case '$':
+			if i+1 < n && line[i+1] == '(' {
+				_, endIdx, err := scanCmdSubst(line, i)
+				if err != nil {
+					return nil, err
+				}
+				buf.WriteString(line[i : endIdx+1])
+				i = endIdx
+				continue
+			}
+			buf.WriteByte(ch)
+		case '\\':
+			buf.WriteByte(ch)
+			if i+1 < n && isShellMeta(line[i+1]) {
+				buf.WriteByte(line[i+1])
+				i++
+			}
+		case ';':
+			if err := flush(ChainSeq); err != nil {
+				return nil, err
+			}
+		case '&':
+			if i+1 < n && line[i+1] == '&' {
+				if err := flush(ChainAnd); err != nil {
+					return nil, err
+				}
+				i++
+			} else {
+				buf.WriteByte(ch)
+			}
+		case '|':
+			if i+1 < n && line[i+1] == '|' {
+				if err := flush(ChainOr); err != nil {
+					return nil, err
+				}
+				i++
+			} else {
+				buf.WriteByte(ch)
+			}
+		default:
+			buf.WriteByte(ch)
+		}
+	}
+
+	if inSingle {
+		return nil, fmt.Errorf("syntax error: unterminated single quote")
+	}
+	if inDouble {
+		return nil, fmt.Errorf("syntax error: unterminated double quote")
+	}
+
+	rem := strings.TrimSpace(buf.String())
+	if rem == "" {
+		if pendingChain {
+			return nil, fmt.Errorf("syntax error: trailing chain operator")
+		}
+		return items, nil
+	}
+	items = append(items, RawChainItem{Raw: rem, Op: ChainNone})
+	return items, nil
+}
+
+// scanCmdSubst finds the matching ')' for a $(...) starting at index start (pointing at '$').

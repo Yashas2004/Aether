@@ -314,3 +314,114 @@ func Parse(line string, lookup EnvLookup, lastExit int) ([]ChainItem, error) {
 	}
 	return buildChain(tokens)
 }
+
+func buildChain(tokens []token) ([]ChainItem, error) {
+
+	var items []ChainItem
+	var currentPipeline Pipeline
+	var currentCmd Command
+
+	flushCmd := func() error {
+		if len(currentCmd.Args) == 0 && len(currentCmd.Redirects) == 0 {
+			return nil
+		}
+		if len(currentCmd.Args) == 0 {
+			return fmt.Errorf("syntax error: redirection without command")
+		}
+		currentPipeline.Commands = append(currentPipeline.Commands, currentCmd)
+		currentCmd = Command{}
+		return nil
+	}
+
+	flushPipeline := func(op ChainOp) error {
+		if err := flushCmd(); err != nil {
+			return err
+		}
+		if len(currentPipeline.Commands) == 0 {
+			return fmt.Errorf("syntax error: unexpected operator")
+		}
+		items = append(items, ChainItem{Pipeline: currentPipeline, Op: op})
+		currentPipeline = Pipeline{}
+		return nil
+	}
+
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		switch tok.kind {
+		case tokWord:
+			if !tok.quoted && hasGlobChars(tok.value) {
+				matches, err := filepath.Glob(tok.value)
+				if err == nil && len(matches) > 0 {
+					sort.Strings(matches)
+					currentCmd.Args = append(currentCmd.Args, matches...)
+					continue
+				}
+			}
+			currentCmd.Args = append(currentCmd.Args, tok.value)
+
+		case tokErrToOut:
+			currentCmd.Redirects = append(currentCmd.Redirects, Redirect{
+				Kind: RedirectErrToOut,
+			})
+
+		case tokOutToErr:
+			currentCmd.Redirects = append(currentCmd.Redirects, Redirect{
+				Kind: RedirectOutToErr,
+			})
+
+		case tokIn, tokOut, tokAppend, tokErrOut, tokErrAppend, tokBothOut:
+			if i+1 >= len(tokens) || tokens[i+1].kind != tokWord {
+				return nil, fmt.Errorf("syntax error: expected file path after %s", tok.value)
+			}
+			i++
+			target := tokens[i].value
+			currentCmd.Redirects = append(currentCmd.Redirects, Redirect{
+				Kind:   tokenToRedirect(tok.kind),
+				Target: target,
+			})
+
+		case tokPipe:
+			if err := flushCmd(); err != nil {
+				return nil, err
+			}
+			if len(currentPipeline.Commands) == 0 {
+				return nil, fmt.Errorf("syntax error: unexpected '|'")
+			}
+			if i+1 >= len(tokens) {
+				return nil, fmt.Errorf("syntax error: trailing '|'")
+			}
+
+		case tokSemi:
+			if len(currentCmd.Args) == 0 && len(currentCmd.Redirects) == 0 && len(currentPipeline.Commands) == 0 {
+				continue // skip empty statements like ";;" or leading ";"
+			}
+			if err := flushPipeline(ChainSeq); err != nil {
+				return nil, err
+			}
+
+		case tokAnd:
+			if err := flushPipeline(ChainAnd); err != nil {
+				return nil, err
+			}
+			if i+1 >= len(tokens) {
+				return nil, fmt.Errorf("syntax error: trailing '&&'")
+			}
+
+		case tokOr:
+			if err := flushPipeline(ChainOr); err != nil {
+				return nil, err
+			}
+			if i+1 >= len(tokens) {
+				return nil, fmt.Errorf("syntax error: trailing '||'")
+			}
+		}
+	}
+
+	if len(currentCmd.Args) > 0 || len(currentCmd.Redirects) > 0 || len(currentPipeline.Commands) > 0 {
+		if err := flushPipeline(ChainNone); err != nil {
+			return nil, err
+		}
+	}
+
+	return items, nil
+}

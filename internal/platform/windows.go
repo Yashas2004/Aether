@@ -223,3 +223,20 @@ func driveTypeName(code uint32) string {
 }
 
 // GetMemoryAndUptime returns physical RAM stats and system uptime.
+func GetMemoryAndUptime() (MemoryInfo, error) {
+	var ms memoryStatusEx
+	ms.Length = uint32(unsafe.Sizeof(ms))
+	r1, _, err := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&ms)))
+	if r1 == 0 {
+		return MemoryInfo{}, fmt.Errorf("GlobalMemoryStatusEx failed: %w", err)
+	}
+	ticks, _, _ := procGetTickCount64.Call()
+	return MemoryInfo{
+		TotalPhys: ms.TotalPhys,
+		AvailPhys: ms.AvailPhys,
+		UsedPct:   ms.MemoryLoad,
+		Uptime:    time.Duration(uint64(ticks)) * time.Millisecond,
+	}, nil
+}
+
+// ListProcesses returns a snapshot of running Windows processes.

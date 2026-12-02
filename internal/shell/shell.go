@@ -1,0 +1,201 @@
+package shell
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"myshell/internal/parser"
+)
+
+const maxSubstDepth = 16
+
+// IsBrokenPipe reports whether err represents a downstream pipeline reader closing early.
+func IsBrokenPipe(err error) bool {
+	return errors.Is(err, io.ErrClosedPipe)
+}
+
+// IO holds the active standard streams for a command invocation.
+type IO struct {
+	In    io.Reader
+	Out   io.Writer
+	Err   io.Writer
+	IsTTY bool
+}
+
+// BuiltinFunc executes a built-in command and returns its exit status.
+type BuiltinFunc func(ctx context.Context, sh *Shell, args []string, ioCfg IO) int
+
+// BuiltinSpec describes a built-in command and its metadata for help output.
+type BuiltinSpec struct {
+	Name     string
+	Aliases  []string
+	Category string
+	Usage    string
+	Summary  string
+	Run      BuiltinFunc
+}
+
+// Shell encapsulates interpreter state, environment, aliases, history, and built-ins.
+type Shell struct {
+	mu           sync.RWMutex
+	builtins     map[string]*BuiltinSpec
+	builtinList  []*BuiltinSpec
+	Aliases      map[string]string
+	History      []string
+	DirStack     []string
+	PrevDir      string
+	LastExitCode int
+	ShouldExit   bool
+	ExitCode     int
+	ColorEnabled bool
+	Stdin        io.Reader
+	Stdout       io.Writer
+	Stderr       io.Writer
+	IsTTY        bool
+	substDepth   int
+}
+
+// New creates a new Shell instance with default streams and built-in aliases.
+func New(in io.Reader, out, errOut io.Writer, isTTY bool) *Shell {
+	wd, _ := os.Getwd()
+	sh := &Shell{
+		builtins:     make(map[string]*BuiltinSpec),
+		Aliases:      make(map[string]string),
+		PrevDir:      wd,
+		ColorEnabled: isTTY,
+		Stdin:        in,
+		Stdout:       out,
+		Stderr:       errOut,
+		IsTTY:        isTTY,
+	}
+	return sh
+}
+
+// RegisterBuiltin registers a built-in command and any alternate names.
+func (sh *Shell) RegisterBuiltin(spec BuiltinSpec) {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	s := spec
+	sh.builtins[s.Name] = &s
+	for _, a := range s.Aliases {
+		sh.builtins[a] = &s
+	}
+	sh.builtinList = append(sh.builtinList, &s)
+}
+
+// LookupBuiltin finds a built-in by name or alias.
+func (sh *Shell) LookupBuiltin(name string) (*BuiltinSpec, bool) {
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	if runtime.GOOS == "windows" {
+		if b, ok := sh.builtins[strings.ToLower(name)]; ok {
+			return b, true
+		}
+	}
+	b, ok := sh.builtins[name]
+	return b, ok
+}
+
+// Builtins returns all unique registered built-ins sorted by category then name.
+func (sh *Shell) Builtins() []*BuiltinSpec {
+	sh.mu.RLock()
+	out := make([]*BuiltinSpec, len(sh.builtinList))
+	copy(out, sh.builtinList)
+	sh.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Category != out[j].Category {
+			return out[i].Category < out[j].Category
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// CommandNames returns all registered built-in names, built-in aliases, and user aliases.
+func (sh *Shell) CommandNames() []string {
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	seen := make(map[string]bool, len(sh.builtins)+len(sh.Aliases))
+	var names []string
+	for k := range sh.builtins {
+		if !seen[k] {
+			seen[k] = true
+			names = append(names, k)
+		}
+	}
+	for k := range sh.Aliases {
+		if !seen[k] {
+			seen[k] = true
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// SetAlias sets an alias safely.
+func (sh *Shell) SetAlias(name, value string) {
+	sh.mu.Lock()
+	sh.Aliases[name] = value
+	sh.mu.Unlock()
+}
+
+// GetAlias retrieves an alias safely.
+func (sh *Shell) GetAlias(name string) (string, bool) {
+	sh.mu.RLock()
+	v, ok := sh.Aliases[name]
+	sh.mu.RUnlock()
+	return v, ok
+}
+
+// DeleteAlias removes an alias safely.
+func (sh *Shell) DeleteAlias(name string) bool {
+	sh.mu.Lock()
+	_, ok := sh.Aliases[name]
+	if ok {
+		delete(sh.Aliases, name)
+	}
+	sh.mu.Unlock()
+	return ok
+}
+
+// AliasesCopy returns a snapshot copy of all user aliases.
+func (sh *Shell) AliasesCopy() map[string]string {
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	cp := make(map[string]string, len(sh.Aliases))
+	for k, v := range sh.Aliases {
+		cp[k] = v
+	}
+	return cp
+}
+
+// HistoryCopy returns a snapshot copy of command history.
+func (sh *Shell) HistoryCopy() []string {
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	cp := make([]string, len(sh.History))
+	copy(cp, sh.History)
+	return cp
+}
+
+// ClearHistory clears recorded command history.
+func (sh *Shell) ClearHistory() {
+	sh.mu.Lock()
+	sh.History = nil
+	sh.mu.Unlock()
+}
+
+// LookupEnv resolves an environment variable (exact match, with case-insensitive fallback on Windows).

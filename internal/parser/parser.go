@@ -461,3 +461,201 @@ func isShellMeta(ch byte) bool {
 		return false
 	}
 }
+
+func tokenize(line string, opts Options) ([]token, error) {
+	var tokens []token
+	var buf strings.Builder
+	inWord := false
+	wordQuoted := false
+
+	flushWord := func() {
+		if !inWord {
+			return
+		}
+		val := buf.String()
+		if !wordQuoted {
+			val = expandTilde(val)
+		}
+		tokens = append(tokens, token{kind: tokWord, value: val, quoted: wordQuoted})
+		buf.Reset()
+		inWord = false
+		wordQuoted = false
+	}
+
+	n := len(line)
+	for i := 0; i < n; i++ {
+		ch := line[i]
+
+		// Whitespace separates tokens.
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			flushWord()
+			continue
+		}
+
+		// Comment starts at an unquoted '#' at the beginning of a word.
+		if ch == '#' && !inWord {
+			break
+		}
+
+		// Operators (when not inside quotes).
+		switch ch {
+		case ';':
+			flushWord()
+			tokens = append(tokens, token{kind: tokSemi, value: ";"})
+			continue
+		case '|':
+			flushWord()
+			if i+1 < n && line[i+1] == '|' {
+				tokens = append(tokens, token{kind: tokOr, value: "||"})
+				i++
+			} else {
+				tokens = append(tokens, token{kind: tokPipe, value: "|"})
+			}
+			continue
+		case '&':
+			if i+1 < n && line[i+1] == '&' {
+				flushWord()
+				tokens = append(tokens, token{kind: tokAnd, value: "&&"})
+				i++
+				continue
+			}
+			if i+1 < n && line[i+1] == '>' {
+				flushWord()
+				tokens = append(tokens, token{kind: tokBothOut, value: "&>"})
+				i++
+				continue
+			}
+		case '<':
+			flushWord()
+			tokens = append(tokens, token{kind: tokIn, value: "<"})
+			continue
+		case '>':
+			flushWord()
+			if i+1 < n && line[i+1] == '>' {
+				tokens = append(tokens, token{kind: tokAppend, value: ">>"})
+				i++
+			} else {
+				tokens = append(tokens, token{kind: tokOut, value: ">"})
+			}
+			continue
+		case '1':
+			if !inWord && i+3 < n && line[i+1] == '>' && line[i+2] == '&' && line[i+3] == '2' {
+				tokens = append(tokens, token{kind: tokOutToErr, value: "1>&2"})
+				i += 3
+				continue
+			}
+		case '2':
+			if !inWord && i+3 < n && line[i+1] == '>' && line[i+2] == '&' && line[i+3] == '1' {
+				tokens = append(tokens, token{kind: tokErrToOut, value: "2>&1"})
+				i += 3
+				continue
+			}
+			if !inWord && i+1 < n && line[i+1] == '>' {
+				if i+2 < n && line[i+2] == '>' {
+					tokens = append(tokens, token{kind: tokErrAppend, value: "2>>"})
+					i += 2
+				} else {
+					tokens = append(tokens, token{kind: tokErrOut, value: "2>"})
+					i++
+				}
+				continue
+			}
+		}
+
+		// Word content.
+		inWord = true
+
+		switch ch {
+		case '\'':
+			wordQuoted = true
+			i++
+			closed := false
+			for i < n {
+				if line[i] == '\'' {
+					closed = true
+					break
+				}
+				buf.WriteByte(line[i])
+				i++
+			}
+			if !closed {
+				return nil, fmt.Errorf("syntax error: unterminated single quote")
+			}
+
+		case '"':
+			wordQuoted = true
+			i++
+			closed := false
+			for i < n {
+				c := line[i]
+				if c == '"' {
+					closed = true
+					break
+				}
+				if c == '\\' && i+1 < n {
+					next := line[i+1]
+					if next == '"' || next == '\\' || next == '$' || next == '%' {
+						buf.WriteByte(next)
+						i += 2
+						continue
+					}
+				}
+				if c == '$' {
+					val, adv, err := readDollarVar(line, i, opts)
+					if err != nil {
+						return nil, err
+					}
+					buf.WriteString(val)
+					i += adv
+					continue
+				}
+				if c == '%' {
+					if val, adv, ok := readPercentVar(line, i, opts.Lookup); ok {
+						buf.WriteString(val)
+						i += adv
+						continue
+					}
+				}
+				buf.WriteByte(c)
+				i++
+			}
+			if !closed {
+				return nil, fmt.Errorf("syntax error: unterminated double quote")
+			}
+
+		case '\\':
+			// Preserve Windows path backslashes unless escaping a shell metacharacter.
+			if i+1 < n && isShellMeta(line[i+1]) {
+				buf.WriteByte(line[i+1])
+				i++
+			} else {
+				buf.WriteByte('\\')
+			}
+
+		case '$':
+			val, adv, err := readDollarVar(line, i, opts)
+			if err != nil {
+				return nil, err
+			}
+			buf.WriteString(val)
+			i += adv - 1
+
+		case '%':
+			if val, adv, ok := readPercentVar(line, i, opts.Lookup); ok {
+				buf.WriteString(val)
+				i += adv - 1
+			} else {
+				buf.WriteByte('%')
+			}
+
+		default:
+			buf.WriteByte(ch)
+		}
+	}
+
+	flushWord()
+	return tokens, nil
+}
+
+// readDollarVar parses $VAR, ${VAR}, $(cmd), $?, or $$ starting at index i.
+// Returns the expanded string and how many bytes were consumed from line[i:].

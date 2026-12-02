@@ -659,3 +659,63 @@ func tokenize(line string, opts Options) ([]token, error) {
 
 // readDollarVar parses $VAR, ${VAR}, $(cmd), $?, or $$ starting at index i.
 // Returns the expanded string and how many bytes were consumed from line[i:].
+func readDollarVar(line string, i int, opts Options) (string, int, error) {
+	if i+1 >= len(line) {
+		return "$", 1, nil
+	}
+	next := line[i+1]
+	if next == '?' {
+		return strconv.Itoa(opts.LastExit), 2, nil
+	}
+	if next == '$' {
+		return strconv.Itoa(os.Getpid()), 2, nil
+	}
+	if next == '(' {
+		inner, endIdx, err := scanCmdSubst(line, i)
+		if err != nil {
+			return "", 0, err
+		}
+		out := ""
+		if opts.CmdSubst != nil {
+			out, err = opts.CmdSubst(inner)
+			if err != nil {
+				return "", 0, err
+			}
+			out = strings.TrimRight(out, "\r\n")
+		}
+		return out, endIdx - i + 1, nil
+	}
+	if next == '{' {
+		end := strings.IndexByte(line[i+2:], '}')
+		if end != -1 {
+			name := line[i+2 : i+2+end]
+			if name == "?" {
+				return strconv.Itoa(opts.LastExit), end + 3, nil
+			}
+			if opts.Lookup != nil {
+				if val, ok := opts.Lookup(name); ok {
+					return val, end + 3, nil
+				}
+			}
+			return "", end + 3, nil
+		}
+		return "${", 2, nil
+	}
+
+	if !isVarStart(next) {
+		return "$", 1, nil
+	}
+	j := i + 1
+	for j < len(line) && isVarChar(line[j]) {
+		j++
+	}
+	name := line[i+1 : j]
+	if opts.Lookup != nil {
+		if val, ok := opts.Lookup(name); ok {
+			return val, j - i, nil
+		}
+	}
+	return "", j - i, nil
+}
+
+// readPercentVar parses Windows-style %VAR% starting at index i.

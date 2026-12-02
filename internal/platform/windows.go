@@ -135,3 +135,35 @@ func IsTerminal(f *os.File) bool {
 }
 
 // EnableRawMode switches stdin to raw VT input mode and returns a restore callback.
+func EnableRawMode() (func(), bool) {
+	fd := os.Stdin.Fd()
+	var orig uint32
+	r1, _, _ := procGetConsoleMode.Call(fd, uintptr(unsafe.Pointer(&orig)))
+	if r1 == 0 {
+		return func() {}, false
+	}
+	raw := (orig &^ (enableLineInput | enableEchoInput | enableProcessedInput)) | enableVirtualTerminalInput
+	r2, _, _ := procSetConsoleMode.Call(fd, uintptr(raw))
+	if r2 == 0 {
+		return func() {}, false
+	}
+	return func() {
+		_, _, _ = procSetConsoleMode.Call(fd, uintptr(orig))
+	}, true
+}
+
+// TerminalWidth returns the current console column width, defaulting to 80.
+func TerminalWidth() int {
+	var info consoleScreenBufferInfo
+	r1, _, _ := procGetConsoleScreenBufferInfo.Call(os.Stdout.Fd(), uintptr(unsafe.Pointer(&info)))
+	if r1 == 0 {
+		return 80
+	}
+	w := int(info.Window.Right-info.Window.Left) + 1
+	if w <= 0 {
+		return 80
+	}
+	return w
+}
+
+// GetDisks returns space usage for all active Windows drive letters.

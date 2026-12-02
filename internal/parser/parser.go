@@ -304,3 +304,13 @@ func ParsePipelineWithOptions(segment string, opts Options) (Pipeline, error) {
 }
 
 // Parse parses a command line into chained pipelines, expanding variables, home tilde, and globs.
+func Parse(line string, lookup EnvLookup, lastExit int) ([]ChainItem, error) {
+	tokens, err := tokenize(line, Options{Lookup: lookup, LastExit: lastExit})
+	if err != nil {
+		return nil, err
+	}
+	if len(tokens) == 0 {
+		return nil, nil
+	}
+	return buildChain(tokens)
+}

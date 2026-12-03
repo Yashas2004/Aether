@@ -677,3 +677,144 @@ func cmdCat(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) in
 	}
 	return 0
 }
+
+func cmdCp(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, paths := parseFlags(args[1:])
+	if len(paths) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: cp [-r] <src...> <dst>")
+		return 1
+	}
+	recursive := flags['r'] || flags['R']
+	dst := paths[len(paths)-1]
+	srcs := paths[:len(paths)-1]
+
+	dstInfo, dstErr := os.Stat(dst)
+	dstIsDir := dstErr == nil && dstInfo.IsDir()
+	if len(srcs) > 1 && !dstIsDir {
+		fmt.Fprintf(ioCfg.Err, "cp: target '%s' is not a directory\n", dst)
+		return 1
+	}
+
+	code := 0
+	for _, src := range srcs {
+		target := dst
+		if dstIsDir {
+			target = filepath.Join(dst, filepath.Base(src))
+		}
+		if err := copyPath(src, target, recursive); err != nil {
+			fmt.Fprintf(ioCfg.Err, "cp: %v\n", err)
+			code = 1
+		}
+	}
+	return code
+}
+
+func copyPath(src, dst string, recursive bool) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		if !recursive {
+			return fmt.Errorf("omitting directory '%s' (use -r)", src)
+		}
+		if err := os.MkdirAll(dst, info.Mode()); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := copyPath(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name()), true); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func cmdMv(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	_, paths := parseFlags(args[1:])
+	if len(paths) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: mv <src...> <dst>")
+		return 1
+	}
+	dst := paths[len(paths)-1]
+	srcs := paths[:len(paths)-1]
+
+	dstInfo, dstErr := os.Stat(dst)
+	dstIsDir := dstErr == nil && dstInfo.IsDir()
+	if len(srcs) > 1 && !dstIsDir {
+		fmt.Fprintf(ioCfg.Err, "mv: target '%s' is not a directory\n", dst)
+		return 1
+	}
+
+	code := 0
+	for _, src := range srcs {
+		target := dst
+		if dstIsDir {
+			target = filepath.Join(dst, filepath.Base(src))
+		}
+		if err := os.Rename(src, target); err != nil {
+			fmt.Fprintf(ioCfg.Err, "mv: %v\n", err)
+			code = 1
+		}
+	}
+	return code
+}
+
+func cmdRm(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, paths := parseFlags(args[1:])
+	if len(paths) == 0 && !flags['f'] {
+		fmt.Fprintln(ioCfg.Err, "usage: rm [-rf] <path...>")
+		return 1
+	}
+	recursive := flags['r'] || flags['R']
+	force := flags['f']
+
+	code := 0
+	for _, p := range paths {
+		info, err := os.Lstat(p)
+		if err != nil {
+			if force && os.IsNotExist(err) {
+				continue
+			}
+			fmt.Fprintf(ioCfg.Err, "rm: %v\n", err)
+			code = 1
+			continue
+		}
+		if info.IsDir() && !recursive {
+			fmt.Fprintf(ioCfg.Err, "rm: cannot remove '%s': is a directory (use -r)\n", p)
+			code = 1
+			continue
+		}
+		var rmErr error
+		if recursive {
+			rmErr = os.RemoveAll(p)
+		} else {
+			rmErr = os.Remove(p)
+		}
+		if rmErr != nil {
+			fmt.Fprintf(ioCfg.Err, "rm: %v\n", rmErr)
+			code = 1
+		}
+	}
+	return code
+}

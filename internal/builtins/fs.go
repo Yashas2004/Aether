@@ -470,3 +470,134 @@ func printLsEntry(ioCfg shell.IO, name string, info fs.FileInfo, longFmt, human 
 	)
 	return err
 }
+
+func cmdTree(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	showAll := false
+	maxDepth := -1
+	root := "."
+	for i := 1; i < len(args); i++ {
+		switch args[i] {
+		case "-a":
+			showAll = true
+		case "-L":
+			if i+1 >= len(args) {
+				fmt.Fprintln(ioCfg.Err, "tree: -L requires a depth number")
+				return 1
+			}
+			d, err := strconv.Atoi(args[i+1])
+			if err != nil || d < 0 {
+				fmt.Fprintf(ioCfg.Err, "tree: invalid depth '%s'\n", args[i+1])
+				return 1
+			}
+			maxDepth = d
+			i++
+		default:
+			root = args[i]
+		}
+	}
+
+	info, err := os.Stat(root)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "tree: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(ioCfg.Out, root)
+	if !info.IsDir() {
+		return 0
+	}
+
+	dirs, files := 0, 0
+	var walk func(dir, prefix string, depth int)
+	walk = func(dir, prefix string, depth int) {
+		if maxDepth >= 0 && depth >= maxDepth {
+			return
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			fmt.Fprintf(ioCfg.Out, "%s[error: %v]\n", prefix, err)
+			return
+		}
+		var visible []fs.DirEntry
+		for _, e := range entries {
+			if !showAll && isHiddenName(e.Name()) {
+				continue
+			}
+			visible = append(visible, e)
+		}
+		for i, e := range visible {
+			isLast := i == len(visible)-1
+			connector := "|-- "
+			nextPrefix := prefix + "|   "
+			if isLast {
+				connector = "`-- "
+				nextPrefix = prefix + "    "
+			}
+			name := e.Name()
+			if e.IsDir() {
+				dirs++
+				if ioCfg.IsTTY {
+					fmt.Fprintf(ioCfg.Out, "%s%s\033[1;34m%s\033[0m\n", prefix, connector, name)
+				} else {
+					fmt.Fprintf(ioCfg.Out, "%s%s%s/\n", prefix, connector, name)
+				}
+				walk(filepath.Join(dir, name), nextPrefix, depth+1)
+			} else {
+				files++
+				fmt.Fprintf(ioCfg.Out, "%s%s%s\n", prefix, connector, name)
+			}
+		}
+	}
+
+	walk(root, "", 0)
+	fmt.Fprintf(ioCfg.Out, "\n%d directories, %d files\n", dirs, files)
+	return 0
+}
+
+func cmdMkdir(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, paths := parseFlags(args[1:])
+	if len(paths) == 0 {
+		fmt.Fprintln(ioCfg.Err, "usage: mkdir [-p] <dir...>")
+		return 1
+	}
+	parents := flags['p']
+	code := 0
+	for _, p := range paths {
+		var err error
+		if parents {
+			err = os.MkdirAll(p, 0o755)
+		} else {
+			err = os.Mkdir(p, 0o755)
+		}
+		if err != nil {
+			fmt.Fprintf(ioCfg.Err, "mkdir: %v\n", err)
+			code = 1
+		}
+	}
+	return code
+}
+
+func cmdRmdir(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: rmdir <dir...>")
+		return 1
+	}
+	code := 0
+	for _, p := range args[1:] {
+		info, err := os.Stat(p)
+		if err != nil {
+			fmt.Fprintf(ioCfg.Err, "rmdir: %v\n", err)
+			code = 1
+			continue
+		}
+		if !info.IsDir() {
+			fmt.Fprintf(ioCfg.Err, "rmdir: '%s': not a directory\n", p)
+			code = 1
+			continue
+		}
+		if err := os.Remove(p); err != nil {
+			fmt.Fprintf(ioCfg.Err, "rmdir: %v\n", err)
+			code = 1
+		}
+	}
+	return code
+}

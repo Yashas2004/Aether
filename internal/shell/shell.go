@@ -547,3 +547,57 @@ func (sh *Shell) execPipeline(ctx context.Context, pl parser.Pipeline) int {
 	wg.Wait()
 	return codes[n-1]
 }
+
+func (sh *Shell) execSingle(ctx context.Context, cmd parser.Command, baseIO IO) int {
+	args := sh.expandAliases(cmd.Args)
+	if len(args) == 0 {
+		return 0
+	}
+
+	// Support Windows drive switching like "D:" or "C:"
+	if runtime.GOOS == "windows" && len(args) == 1 && isDriveSwitch(args[0]) {
+		target := strings.ToUpper(args[0]) + string(filepath.Separator)
+		if err := os.Chdir(target); err != nil {
+			fmt.Fprintf(baseIO.Err, "cd: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	ioCfg, closers, err := applyRedirects(cmd.Redirects, baseIO)
+	if err != nil {
+		fmt.Fprintf(baseIO.Err, "myshell: %v\n", err)
+		return 1
+	}
+	defer func() {
+		for _, c := range closers {
+			_ = c.Close()
+		}
+	}()
+
+	if b, ok := sh.LookupBuiltin(args[0]); ok {
+		return b.Run(ctx, sh, args, ioCfg)
+	}
+
+	return sh.execExternal(ctx, args, ioCfg)
+}
+
+// ExecArgs executes a pre-parsed argument list (builtin or external) with the given IO streams.
+func (sh *Shell) ExecArgs(ctx context.Context, args []string, ioCfg IO) int {
+	if len(args) == 0 {
+		return 0
+	}
+	expanded := sh.expandAliases(args)
+	if b, ok := sh.LookupBuiltin(expanded[0]); ok {
+		return b.Run(ctx, sh, expanded, ioCfg)
+	}
+	return sh.execExternal(ctx, expanded, ioCfg)
+}
+
+func isDriveSwitch(s string) bool {
+	if len(s) != 2 || s[1] != ':' {
+		return false
+	}
+	c := s[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}

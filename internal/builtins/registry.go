@@ -70,3 +70,25 @@ func openInputFiles(args []string, stdin io.Reader) ([]namedReader, func(), erro
 }
 
 // parseFlags splits short combined flags (e.g. -la) from positional arguments.
+func parseFlags(args []string) (flags map[byte]bool, positional []string) {
+	flags = make(map[byte]bool)
+	stopFlags := false
+	for _, arg := range args {
+		if !stopFlags && arg == "--" {
+			stopFlags = true
+			continue
+		}
+		if !stopFlags && len(arg) > 1 && arg[0] == '-' {
+			for i := 1; i < len(arg); i++ {
+				flags[arg[i]] = true
+			}
+			continue
+		}
+		positional = append(positional, arg)
+	}
+	return flags, positional
+}
+
+func isHiddenName(name string) bool {
+	return strings.HasPrefix(name, ".")
+}

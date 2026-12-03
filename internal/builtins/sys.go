@@ -1,0 +1,324 @@
+package builtins
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"myshell/internal/platform"
+	"myshell/internal/shell"
+)
+
+func registerSys(sh *shell.Shell) {
+	specs := []shell.BuiltinSpec{
+		{
+			Name:     "ps",
+			Aliases:  []string{"tasklist"},
+			Category: "System & Process",
+			Usage:    "ps [filter]",
+			Summary:  "List running processes (optionally filtered by name)",
+			Run:      cmdPs,
+		},
+		{
+			Name:     "kill",
+			Aliases:  []string{"taskkill"},
+			Category: "System & Process",
+			Usage:    "kill <pid...>",
+			Summary:  "Terminate processes by PID",
+			Run:      cmdKill,
+		},
+		{
+			Name:     "pkill",
+			Category: "System & Process",
+			Usage:    "pkill <name_pattern>",
+			Summary:  "Terminate running processes matching a name substring",
+			Run:      cmdPkill,
+		},
+		{
+			Name:     "sleep",
+			Category: "System & Process",
+			Usage:    "sleep <seconds | duration>",
+			Summary:  "Pause for a duration (e.g. sleep 2, sleep 500ms); Ctrl+C interrupts",
+			Run:      cmdSleep,
+		},
+		{
+			Name:     "df",
+			Category: "System & Process",
+			Usage:    "df [-h]",
+			Summary:  "Report disk space usage across drives (-h human-readable)",
+			Run:      cmdDf,
+		},
+		{
+			Name:     "sysinfo",
+			Aliases:  []string{"systeminfo"},
+			Category: "System & Process",
+			Usage:    "sysinfo",
+			Summary:  "Display OS, CPU, memory, and uptime summary",
+			Run:      cmdSysinfo,
+		},
+		{
+			Name:     "uptime",
+			Category: "System & Process",
+			Usage:    "uptime",
+			Summary:  "Show how long the system has been running",
+			Run:      cmdUptime,
+		},
+		{
+			Name:     "whoami",
+			Category: "System & Process",
+			Usage:    "whoami",
+			Summary:  "Print the current user name",
+			Run:      cmdWhoami,
+		},
+		{
+			Name:     "hostname",
+			Category: "System & Process",
+			Usage:    "hostname",
+			Summary:  "Print the system hostname",
+			Run:      cmdHostname,
+		},
+		{
+			Name:     "uname",
+			Aliases:  []string{"ver"},
+			Category: "System & Process",
+			Usage:    "uname [-a]",
+			Summary:  "Print OS and architecture information",
+			Run:      cmdUname,
+		},
+		{
+			Name:     "date",
+			Category: "System & Process",
+			Usage:    "date [+format]",
+			Summary:  "Print the current date and time",
+			Run:      cmdDate,
+		},
+		{
+			Name:     "which",
+			Aliases:  []string{"where"},
+			Category: "System & Process",
+			Usage:    "which <command...>",
+			Summary:  "Locate a command (alias, built-in, or PATH executable)",
+			Run:      cmdWhich,
+		},
+		{
+			Name:     "clear",
+			Aliases:  []string{"cls"},
+			Category: "Shell & Environment",
+			Usage:    "clear",
+			Summary:  "Clear the terminal screen",
+			Run:      cmdClear,
+		},
+		{
+			Name:     "env",
+			Aliases:  []string{"printenv"},
+			Category: "Shell & Environment",
+			Usage:    "env [name]",
+			Summary:  "Display all environment variables or a specific variable",
+			Run:      cmdEnv,
+		},
+		{
+			Name:     "export",
+			Aliases:  []string{"set"},
+			Category: "Shell & Environment",
+			Usage:    "export [KEY=VALUE ...]",
+			Summary:  "Set environment variables (or list all if no args)",
+			Run:      cmdExport,
+		},
+		{
+			Name:     "unset",
+			Category: "Shell & Environment",
+			Usage:    "unset <KEY...>",
+			Summary:  "Remove environment variables",
+			Run:      cmdUnset,
+		},
+		{
+			Name:     "alias",
+			Category: "Shell & Environment",
+			Usage:    "alias [name=value ...]",
+			Summary:  "Define or list command aliases",
+			Run:      cmdAlias,
+		},
+		{
+			Name:     "unalias",
+			Category: "Shell & Environment",
+			Usage:    "unalias <name...>",
+			Summary:  "Remove defined command aliases",
+			Run:      cmdUnalias,
+		},
+		{
+			Name:     "history",
+			Category: "Shell & Environment",
+			Usage:    "history [-c | count]",
+			Summary:  "Display or clear command history (use !! or !n to re-run)",
+			Run:      cmdHistory,
+		},
+		{
+			Name:     "source",
+			Aliases:  []string{"."},
+			Category: "Shell & Environment",
+			Usage:    "source <script_file>",
+			Summary:  "Execute commands from a file in the current shell",
+			Run:      cmdSource,
+		},
+		{
+			Name:     "time",
+			Category: "Shell & Environment",
+			Usage:    "time <command> [args...]",
+			Summary:  "Measure execution duration of a command",
+			Run:      cmdTime,
+		},
+		{
+			Name:     "true",
+			Category: "Shell & Environment",
+			Usage:    "true",
+			Summary:  "Return exit code 0",
+			Run:      func(_ context.Context, _ *shell.Shell, _ []string, _ shell.IO) int { return 0 },
+		},
+		{
+			Name:     "false",
+			Category: "Shell & Environment",
+			Usage:    "false",
+			Summary:  "Return exit code 1",
+			Run:      func(_ context.Context, _ *shell.Shell, _ []string, _ shell.IO) int { return 1 },
+		},
+		{
+			Name:     "exit",
+			Aliases:  []string{"quit"},
+			Category: "Shell & Environment",
+			Usage:    "exit [code]",
+			Summary:  "Exit the shell with an optional exit code",
+			Run:      cmdExit,
+		},
+		{
+			Name:     "help",
+			Category: "Shell & Environment",
+			Usage:    "help [command]",
+			Summary:  "Show available built-in commands or help for a specific command",
+			Run:      cmdHelp,
+		},
+	}
+	for _, s := range specs {
+		sh.RegisterBuiltin(s)
+	}
+}
+
+func cmdPs(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	procs, err := platform.ListProcesses()
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "ps: %v\n", err)
+		return 1
+	}
+	filter := ""
+	if len(args) > 1 {
+		filter = strings.ToLower(args[1])
+	}
+	sort.Slice(procs, func(i, j int) bool { return procs[i].PID < procs[j].PID })
+	fmt.Fprintf(ioCfg.Out, "%7s  %7s  %7s  %s\n", "PID", "PPID", "THREADS", "NAME")
+	for _, p := range procs {
+		if filter != "" && !strings.Contains(strings.ToLower(p.Name), filter) {
+			continue
+		}
+		fmt.Fprintf(ioCfg.Out, "%7d  %7d  %7d  %s\n", p.PID, p.PPID, p.Threads, p.Name)
+	}
+	return 0
+}
+
+func cmdKill(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: kill <pid...>")
+		return 1
+	}
+	code := 0
+	for _, a := range args[1:] {
+		if strings.HasPrefix(a, "-") {
+			continue // ignore signal flags like -9 for POSIX convenience
+		}
+		pid, err := strconv.Atoi(a)
+		if err != nil || pid <= 0 {
+			fmt.Fprintf(ioCfg.Err, "kill: invalid PID '%s'\n", a)
+			code = 1
+			continue
+		}
+		proc, err := os.FindProcess(pid)
+		if err != nil {
+			fmt.Fprintf(ioCfg.Err, "kill: %v\n", err)
+			code = 1
+			continue
+		}
+		if err := proc.Kill(); err != nil {
+			fmt.Fprintf(ioCfg.Err, "kill: PID %d: %v\n", pid, err)
+			code = 1
+		}
+	}
+	return code
+}
+
+func cmdPkill(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: pkill <name_pattern>")
+		return 1
+	}
+	procs, err := platform.ListProcesses()
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "pkill: %v\n", err)
+		return 1
+	}
+	pattern := strings.ToLower(args[1])
+	selfPID := uint32(os.Getpid())
+	killed := 0
+	for _, p := range procs {
+		if p.PID == selfPID || p.PID == 0 {
+			continue
+		}
+		if strings.Contains(strings.ToLower(p.Name), pattern) {
+			proc, err := os.FindProcess(int(p.PID))
+			if err != nil {
+				continue
+			}
+			if err := proc.Kill(); err != nil {
+				fmt.Fprintf(ioCfg.Err, "pkill: %s (%d): %v\n", p.Name, p.PID, err)
+				continue
+			}
+			killed++
+		}
+	}
+	if killed == 0 {
+		return 1
+	}
+	return 0
+}
+
+func cmdSleep(ctx context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: sleep <seconds | duration>")
+		return 1
+	}
+	var total time.Duration
+	for _, a := range args[1:] {
+		if d, err := time.ParseDuration(a); err == nil {
+			total += d
+			continue
+		}
+		secs, err := strconv.ParseFloat(a, 64)
+		if err != nil || secs < 0 {
+			fmt.Fprintf(ioCfg.Err, "sleep: invalid duration '%s'\n", a)
+			return 1
+		}
+		total += time.Duration(secs * float64(time.Second))
+	}
+	timer := time.NewTimer(total)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return 130
+	case <-timer.C:
+		return 0
+	}
+}

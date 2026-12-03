@@ -282,3 +282,191 @@ func cmdDirs(_ context.Context, sh *shell.Shell, _ []string, ioCfg shell.IO) int
 	fmt.Fprintln(ioCfg.Out, strings.Join(parts, " "))
 	return 0
 }
+
+func cmdLs(ctx context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, paths := parseFlags(args[1:])
+	if len(paths) == 0 {
+		paths = []string{"."}
+	}
+
+	longFmt := flags['l']
+	showAll := flags['a']
+	human := flags['h']
+	recursive := flags['R']
+	sortSize := flags['S']
+	sortTime := flags['t']
+
+	type lsItem struct {
+		name string
+		info fs.FileInfo
+	}
+
+	var listDir func(dir string, showHeader bool) int
+	listDir = func(dir string, showHeader bool) int {
+		if ctx.Err() != nil {
+			return 130
+		}
+		if showHeader {
+			fmt.Fprintf(ioCfg.Out, "%s:\n", dir)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			fmt.Fprintf(ioCfg.Err, "ls: %v\n", err)
+			return 1
+		}
+
+		var items []lsItem
+		var subdirs []string
+		for _, e := range entries {
+			if !showAll && isHiddenName(e.Name()) {
+				continue
+			}
+			fi, err := e.Info()
+			if err != nil {
+				continue
+			}
+			items = append(items, lsItem{name: e.Name(), info: fi})
+		}
+
+		sort.Slice(items, func(i, j int) bool {
+			if sortSize && items[i].info.Size() != items[j].info.Size() {
+				return items[i].info.Size() > items[j].info.Size()
+			}
+			if sortTime && !items[i].info.ModTime().Equal(items[j].info.ModTime()) {
+				return items[i].info.ModTime().After(items[j].info.ModTime())
+			}
+			return strings.ToLower(items[i].name) < strings.ToLower(items[j].name)
+		})
+
+		if longFmt || !ioCfg.IsTTY {
+			for _, it := range items {
+				if err := printLsEntry(ioCfg, it.name, it.info, longFmt, human); err != nil {
+					if shell.IsBrokenPipe(err) {
+						return 0
+					}
+					return 1
+				}
+			}
+		} else if len(items) > 0 {
+			names := make([]string, len(items))
+			rawLens := make([]int, len(items))
+			for i, it := range items {
+				disp, rlen := formatLsName(it.name, it.info, true)
+				names[i] = disp
+				rawLens[i] = rlen
+			}
+			printLsGrid(ioCfg.Out, names, rawLens, platform.TerminalWidth())
+		}
+
+		code := 0
+		if recursive {
+			for _, it := range items {
+				if it.info.IsDir() {
+					subdirs = append(subdirs, filepath.Join(dir, it.name))
+				}
+			}
+			for _, sd := range subdirs {
+				fmt.Fprintln(ioCfg.Out)
+				if c := listDir(sd, true); c != 0 {
+					code = c
+				}
+			}
+		}
+		return code
+	}
+
+	exitCode := 0
+	for idx, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil {
+			fmt.Fprintf(ioCfg.Err, "ls: cannot access '%s': %v\n", p, err)
+			exitCode = 1
+			continue
+		}
+		if !info.IsDir() {
+			if err := printLsEntry(ioCfg, info.Name(), info, longFmt, human); err != nil && !shell.IsBrokenPipe(err) {
+				exitCode = 1
+			}
+			continue
+		}
+		if idx > 0 {
+			fmt.Fprintln(ioCfg.Out)
+		}
+		if c := listDir(p, len(paths) > 1 || recursive); c != 0 {
+			exitCode = c
+		}
+	}
+	return exitCode
+}
+
+func formatLsName(name string, info fs.FileInfo, isTTY bool) (string, int) {
+	if isTTY {
+		if info.IsDir() {
+			raw := name + string(filepath.Separator)
+			return "\033[1;34m" + raw + "\033[0m", len([]rune(raw))
+		}
+		if strings.HasSuffix(strings.ToLower(name), ".exe") || (info.Mode()&0o111 != 0) {
+			return "\033[1;32m" + name + "\033[0m", len([]rune(name))
+		}
+		return name, len([]rune(name))
+	}
+	if info.IsDir() {
+		raw := name + "/"
+		return raw, len([]rune(raw))
+	}
+	return name, len([]rune(name))
+}
+
+func printLsGrid(out io.Writer, formatted []string, rawLens []int, termWidth int) {
+	if termWidth <= 0 {
+		termWidth = 80
+	}
+	maxLen := 0
+	for _, l := range rawLens {
+		if l > maxLen {
+			maxLen = l
+		}
+	}
+	colWidth := maxLen + 2
+	if colWidth > termWidth {
+		colWidth = termWidth
+	}
+	cols := termWidth / colWidth
+	if cols < 1 {
+		cols = 1
+	}
+	rows := (len(formatted) + cols - 1) / cols
+	for r := 0; r < rows; r++ {
+		for c := 0; c < cols; c++ {
+			idx := c*rows + r
+			if idx >= len(formatted) {
+				continue
+			}
+			fmt.Fprint(out, formatted[idx])
+			if c < cols-1 && (c+1)*rows+r < len(formatted) {
+				pad := colWidth - rawLens[idx]
+				if pad < 1 {
+					pad = 1
+				}
+				fmt.Fprint(out, strings.Repeat(" ", pad))
+			}
+		}
+		fmt.Fprintln(out)
+	}
+}
+
+func printLsEntry(ioCfg shell.IO, name string, info fs.FileInfo, longFmt, human bool) error {
+	displayName, _ := formatLsName(name, info, ioCfg.IsTTY)
+	if !longFmt {
+		_, err := fmt.Fprintln(ioCfg.Out, displayName)
+		return err
+	}
+	sizeStr := formatSize(info.Size(), human)
+	_, err := fmt.Fprintf(ioCfg.Out, "%s  %10s  %s  %s\n",
+		info.Mode().String(),
+		sizeStr,
+		info.ModTime().Format("2006-01-02 15:04"),
+		displayName,
+	)
+	return err
+}

@@ -410,3 +410,77 @@ func (sh *Shell) continueChainAfterSuccess(ctx context.Context, items []parser.R
 }
 
 // ExecuteScript runs commands line-by-line from a script file (e.g., .myshellrc or source).
+func (sh *Shell) ExecuteScript(ctx context.Context, path string) int {
+	f, err := os.Open(path)
+	if err != nil {
+		fmt.Fprintf(sh.Stderr, "source: %v\n", err)
+		return 1
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	code := 0
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		code = sh.Eval(ctx, line)
+		if sh.ShouldExit || ctx.Err() != nil {
+			break
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		fmt.Fprintf(sh.Stderr, "source: %v\n", err)
+		return 1
+	}
+	return code
+}
+
+func (sh *Shell) evalCommandSubst(ctx context.Context, cmdStr string) (string, error) {
+	if sh.substDepth >= maxSubstDepth {
+		return "", fmt.Errorf("maximum command substitution depth (%d) exceeded", maxSubstDepth)
+	}
+	var capture bytes.Buffer
+	sub := &Shell{
+		builtins:     sh.builtins,
+		builtinList:  sh.builtinList,
+		Aliases:      sh.AliasesCopy(),
+		PrevDir:      sh.PrevDir,
+		LastExitCode: sh.LastExitCode,
+		ColorEnabled: false,
+		Stdin:        sh.Stdin,
+		Stdout:       &capture,
+		Stderr:       sh.Stderr,
+		IsTTY:        false,
+		substDepth:   sh.substDepth + 1,
+	}
+	code := sub.Eval(ctx, cmdStr)
+	sh.LastExitCode = code
+	return capture.String(), nil
+}
+
+func (sh *Shell) expandAliases(args []string) []string {
+	if len(args) == 0 {
+		return args
+	}
+	seen := make(map[string]bool)
+	cur := append([]string(nil), args...)
+	for i := 0; i < 8; i++ {
+		aliasVal, ok := sh.GetAlias(cur[0])
+		if !ok || seen[cur[0]] {
+			break
+		}
+		seen[cur[0]] = true
+		pl, err := parser.ParsePipeline(aliasVal, sh.LookupEnv, sh.LastExitCode)
+		if err != nil || len(pl.Commands) == 0 {
+			break
+		}
+		replacement := pl.Commands[0].Args
+		if len(replacement) == 0 {
+			break
+		}
+		cur = append(append([]string(nil), replacement...), cur[1:]...)
+	}
+	return cur
+}

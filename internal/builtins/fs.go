@@ -601,3 +601,79 @@ func cmdRmdir(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) 
 	}
 	return code
 }
+
+func cmdTouch(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: touch <file...>")
+		return 1
+	}
+	code := 0
+	for _, p := range args[1:] {
+		if _, err := os.Stat(p); os.IsNotExist(err) {
+			f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY, 0o644)
+			if err != nil {
+				fmt.Fprintf(ioCfg.Err, "touch: %v\n", err)
+				code = 1
+				continue
+			}
+			_ = f.Close()
+		} else {
+			now := os.FileMode(0)
+			_ = now
+			// Update atime/mtime to current time.
+			if err := touchExisting(p); err != nil {
+				fmt.Fprintf(ioCfg.Err, "touch: %v\n", err)
+				code = 1
+			}
+		}
+	}
+	return code
+}
+
+func touchExisting(path string) error {
+	now := time.Now()
+	return os.Chtimes(path, now, now)
+}
+
+func cmdCat(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, files := parseFlags(args[1:])
+	numberLines := flags['n']
+
+	readers, cleanup, err := openInputFiles(files, ioCfg.In)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "cat: %v\n", err)
+		return 1
+	}
+	defer cleanup()
+
+	lineNum := 1
+	for _, nr := range readers {
+		if !numberLines {
+			if _, err := io.Copy(ioCfg.Out, nr.r); err != nil {
+				if shell.IsBrokenPipe(err) {
+					return 0
+				}
+				fmt.Fprintf(ioCfg.Err, "cat: %v\n", err)
+				return 1
+			}
+			continue
+		}
+		scanner := bufio.NewScanner(nr.r)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			if _, err := fmt.Fprintf(ioCfg.Out, "%6d\t%s\n", lineNum, scanner.Text()); err != nil {
+				if shell.IsBrokenPipe(err) {
+					return 0
+				}
+				fmt.Fprintf(ioCfg.Err, "cat: %v\n", err)
+				return 1
+			}
+			lineNum++
+		}
+		if err := scanner.Err(); err != nil {
+			fmt.Fprintf(ioCfg.Err, "cat: %v\n", err)
+			return 1
+		}
+	}
+	return 0
+}

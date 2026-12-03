@@ -393,3 +393,104 @@ func cmdUniq(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) i
 	}
 	return 0
 }
+
+func cmdCut(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	delim := "\t"
+	fieldSpec := ""
+	var files []string
+
+	for i := 1; i < len(args); i++ {
+		switch {
+		case args[i] == "-d":
+			if i+1 >= len(args) {
+				fmt.Fprintln(ioCfg.Err, "cut: -d requires a delimiter")
+				return 1
+			}
+			delim = args[i+1]
+			i++
+		case strings.HasPrefix(args[i], "-d") && len(args[i]) > 2:
+			delim = args[i][2:]
+		case args[i] == "-f":
+			if i+1 >= len(args) {
+				fmt.Fprintln(ioCfg.Err, "cut: -f requires field numbers")
+				return 1
+			}
+			fieldSpec = args[i+1]
+			i++
+		case strings.HasPrefix(args[i], "-f") && len(args[i]) > 2:
+			fieldSpec = args[i][2:]
+		default:
+			files = append(files, args[i])
+		}
+	}
+
+	if fieldSpec == "" {
+		fmt.Fprintln(ioCfg.Err, "usage: cut [-d delim] -f <fields> [file...]")
+		return 1
+	}
+
+	fields, err := parseFieldSpec(fieldSpec)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "cut: %v\n", err)
+		return 1
+	}
+
+	readers, cleanup, err := openInputFiles(files, ioCfg.In)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "cut: %v\n", err)
+		return 1
+	}
+	defer cleanup()
+
+	for _, nr := range readers {
+		scanner := bufio.NewScanner(nr.r)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if !strings.Contains(line, delim) {
+				fmt.Fprintln(ioCfg.Out, line)
+				continue
+			}
+			parts := strings.Split(line, delim)
+			var selected []string
+			for _, f := range fields {
+				if f >= 1 && f <= len(parts) {
+					selected = append(selected, parts[f-1])
+				}
+			}
+			fmt.Fprintln(ioCfg.Out, strings.Join(selected, delim))
+		}
+		if err := scanner.Err(); err != nil {
+			fmt.Fprintf(ioCfg.Err, "cut: %v\n", err)
+			return 1
+		}
+	}
+	return 0
+}
+
+func parseFieldSpec(spec string) ([]int, error) {
+	var fields []int
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if startStr, endStr, hasDash := strings.Cut(part, "-"); hasDash {
+			s, err1 := strconv.Atoi(startStr)
+			e, err2 := strconv.Atoi(endStr)
+			if err1 != nil || err2 != nil || s < 1 || e < s {
+				return nil, fmt.Errorf("invalid field range '%s'", part)
+			}
+			for k := s; k <= e; k++ {
+				fields = append(fields, k)
+			}
+		} else {
+			v, err := strconv.Atoi(part)
+			if err != nil || v < 1 {
+				return nil, fmt.Errorf("invalid field '%s'", part)
+			}
+			fields = append(fields, v)
+		}
+	}
+	return fields, nil
+}

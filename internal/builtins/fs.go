@@ -993,3 +993,93 @@ func printWcRow(out io.Writer, l, w, c int, name string, showL, showW, showC, sh
 	}
 	fmt.Fprintln(out, line)
 }
+
+func cmdFind(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	root := "."
+	namePattern := ""
+	typeFilter := ""
+
+	i := 1
+	if i < len(args) && !strings.HasPrefix(args[i], "-") {
+		root = args[i]
+		i++
+	}
+	for ; i < len(args); i++ {
+		switch args[i] {
+		case "-name":
+			if i+1 >= len(args) {
+				fmt.Fprintln(ioCfg.Err, "find: -name requires a pattern")
+				return 1
+			}
+			namePattern = args[i+1]
+			i++
+		case "-type":
+			if i+1 >= len(args) {
+				fmt.Fprintln(ioCfg.Err, "find: -type requires 'f' or 'd'")
+				return 1
+			}
+			typeFilter = args[i+1]
+			i++
+		default:
+			fmt.Fprintf(ioCfg.Err, "find: unknown option '%s'\n", args[i])
+			return 1
+		}
+	}
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			fmt.Fprintf(ioCfg.Err, "find: %v\n", walkErr)
+			return nil
+		}
+		if typeFilter == "f" && d.IsDir() {
+			return nil
+		}
+		if typeFilter == "d" && !d.IsDir() {
+			return nil
+		}
+		if namePattern != "" {
+			matched, err := filepath.Match(namePattern, d.Name())
+			if err != nil {
+				return err
+			}
+			if !matched {
+				return nil
+			}
+		}
+		fmt.Fprintln(ioCfg.Out, path)
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "find: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func cmdStat(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: stat <path...>")
+		return 1
+	}
+	code := 0
+	for _, p := range args[1:] {
+		info, err := os.Lstat(p)
+		if err != nil {
+			fmt.Fprintf(ioCfg.Err, "stat: %v\n", err)
+			code = 1
+			continue
+		}
+		kind := "regular file"
+		if info.IsDir() {
+			kind = "directory"
+		} else if info.Mode()&os.ModeSymlink != 0 {
+			kind = "symbolic link"
+		}
+		fmt.Fprintf(ioCfg.Out, "  File: %s\n", p)
+		fmt.Fprintf(ioCfg.Out, "  Type: %s\n", kind)
+		fmt.Fprintf(ioCfg.Out, "  Size: %d (%s)\n", info.Size(), formatSize(info.Size(), true))
+		fmt.Fprintf(ioCfg.Out, "  Mode: %s\n", info.Mode().String())
+		fmt.Fprintf(ioCfg.Out, "Modify: %s\n", info.ModTime().Format("2006-01-02 15:04:05 -0700"))
+	}
+	return code
+}

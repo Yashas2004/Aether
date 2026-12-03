@@ -542,3 +542,96 @@ func cmdUnset(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) 
 	}
 	return 0
 }
+
+func cmdAlias(_ context.Context, sh *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		aliases := sh.AliasesCopy()
+		var keys []string
+		for k := range aliases {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Fprintf(ioCfg.Out, "alias %s='%s'\n", k, aliases[k])
+		}
+		return 0
+	}
+
+	code := 0
+	for _, item := range args[1:] {
+		if name, val, ok := strings.Cut(item, "="); ok {
+			if name == "" {
+				fmt.Fprintf(ioCfg.Err, "alias: invalid name in '%s'\n", item)
+				code = 1
+				continue
+			}
+			sh.SetAlias(name, val)
+		} else {
+			if val, ok := sh.GetAlias(item); ok {
+				fmt.Fprintf(ioCfg.Out, "alias %s='%s'\n", item, val)
+			} else {
+				fmt.Fprintf(ioCfg.Err, "alias: %s: not found\n", item)
+				code = 1
+			}
+		}
+	}
+	return code
+}
+
+func cmdUnalias(_ context.Context, sh *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: unalias <name...>")
+		return 1
+	}
+	code := 0
+	for _, name := range args[1:] {
+		if !sh.DeleteAlias(name) {
+			fmt.Fprintf(ioCfg.Err, "unalias: %s: not found\n", name)
+			code = 1
+		}
+	}
+	return code
+}
+
+func cmdHistory(_ context.Context, sh *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) > 1 && args[1] == "-c" {
+		sh.ClearHistory()
+		return 0
+	}
+	hist := sh.HistoryCopy()
+	start := 0
+	if len(args) > 1 {
+		n, err := strconv.Atoi(args[1])
+		if err != nil || n < 0 {
+			fmt.Fprintf(ioCfg.Err, "history: invalid count '%s'\n", args[1])
+			return 1
+		}
+		if n < len(hist) {
+			start = len(hist) - n
+		}
+	}
+	for i := start; i < len(hist); i++ {
+		fmt.Fprintf(ioCfg.Out, "%5d  %s\n", i+1, hist[i])
+	}
+	return 0
+}
+
+func cmdSource(ctx context.Context, sh *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: source <script_file>")
+		return 1
+	}
+	return sh.ExecuteScript(ctx, args[1])
+}
+
+func cmdTime(ctx context.Context, sh *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: time <command> [args...]")
+		return 1
+	}
+	start := time.Now()
+	code := sh.ExecArgs(ctx, args[1:], ioCfg)
+	elapsed := time.Since(start)
+	fmt.Fprintf(ioCfg.Err, "\nelapsed: %s\n", elapsed.Round(time.Millisecond))
+	return code
+}

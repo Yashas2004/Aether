@@ -601,3 +601,83 @@ func isDriveSwitch(s string) bool {
 	c := s[0]
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
+
+func applyRedirects(redirects []parser.Redirect, base IO) (IO, []io.Closer, error) {
+	out := base
+	var closers []io.Closer
+	closeAll := func() {
+		for _, c := range closers {
+			_ = c.Close()
+		}
+	}
+
+	for _, r := range redirects {
+		switch r.Kind {
+		case parser.RedirectIn:
+			f, err := os.Open(r.Target)
+			if err != nil {
+				closeAll()
+				return out, nil, err
+			}
+			closers = append(closers, f)
+			out.In = f
+
+		case parser.RedirectOut:
+			f, err := os.Create(r.Target)
+			if err != nil {
+				closeAll()
+				return out, nil, err
+			}
+			closers = append(closers, f)
+			out.Out = f
+			out.IsTTY = false
+
+		case parser.RedirectAppend:
+			f, err := os.OpenFile(r.Target, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+			if err != nil {
+				closeAll()
+				return out, nil, err
+			}
+			closers = append(closers, f)
+			out.Out = f
+			out.IsTTY = false
+
+		case parser.RedirectErrOut:
+			f, err := os.Create(r.Target)
+			if err != nil {
+				closeAll()
+				return out, nil, err
+			}
+			closers = append(closers, f)
+			out.Err = f
+
+		case parser.RedirectErrAppend:
+			f, err := os.OpenFile(r.Target, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+			if err != nil {
+				closeAll()
+				return out, nil, err
+			}
+			closers = append(closers, f)
+			out.Err = f
+
+		case parser.RedirectBothOut:
+			f, err := os.Create(r.Target)
+			if err != nil {
+				closeAll()
+				return out, nil, err
+			}
+			closers = append(closers, f)
+			out.Out = f
+			out.Err = f
+			out.IsTTY = false
+
+		case parser.RedirectErrToOut:
+			out.Err = out.Out
+
+		case parser.RedirectOutToErr:
+			out.Out = out.Err
+			out.IsTTY = false
+		}
+	}
+	return out, closers, nil
+}

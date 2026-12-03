@@ -494,3 +494,63 @@ func parseFieldSpec(spec string) ([]int, error) {
 	}
 	return fields, nil
 }
+
+func cmdTr(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, rest := parseFlags(args[1:])
+	delMode := flags['d']
+
+	if delMode && len(rest) < 1 {
+		fmt.Fprintln(ioCfg.Err, "usage: tr -d <set1>")
+		return 1
+	}
+	if !delMode && len(rest) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: tr <set1> <set2>")
+		return 1
+	}
+
+	data, err := io.ReadAll(ioCfg.In)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "tr: %v\n", err)
+		return 1
+	}
+
+	set1 := []rune(rest[0])
+	if delMode {
+		delSet := make(map[rune]bool, len(set1))
+		for _, r := range set1 {
+			delSet[r] = true
+		}
+		var b strings.Builder
+		for _, r := range string(data) {
+			if !delSet[r] {
+				b.WriteRune(r)
+			}
+		}
+		fmt.Fprint(ioCfg.Out, b.String())
+		return 0
+	}
+
+	set2 := []rune(rest[1])
+	if len(set2) == 0 {
+		fmt.Fprintln(ioCfg.Err, "tr: set2 must not be empty")
+		return 1
+	}
+	transMap := make(map[rune]rune, len(set1))
+	for i, r := range set1 {
+		target := set2[len(set2)-1]
+		if i < len(set2) {
+			target = set2[i]
+		}
+		transMap[r] = target
+	}
+	var b strings.Builder
+	for _, r := range string(data) {
+		if rep, ok := transMap[r]; ok {
+			b.WriteRune(rep)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	fmt.Fprint(ioCfg.Out, b.String())
+	return 0
+}

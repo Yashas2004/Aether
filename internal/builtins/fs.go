@@ -1083,3 +1083,108 @@ func cmdStat(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) i
 	}
 	return code
 }
+
+func cmdDu(ctx context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, paths := parseFlags(args[1:])
+	if len(paths) == 0 {
+		paths = []string{"."}
+	}
+	summaryOnly := flags['s']
+	human := flags['h']
+
+	code := 0
+	for _, root := range paths {
+		dirSizes := make(map[string]int64)
+		var dirOrder []string
+
+		var walk func(p string) (int64, error)
+		walk = func(p string) (int64, error) {
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			info, err := os.Lstat(p)
+			if err != nil {
+				return 0, err
+			}
+			if !info.IsDir() {
+				return info.Size(), nil
+			}
+			entries, err := os.ReadDir(p)
+			if err != nil {
+				return 0, err
+			}
+			var total int64
+			for _, e := range entries {
+				child := filepath.Join(p, e.Name())
+				sz, err := walk(child)
+				if err != nil {
+					continue
+				}
+				total += sz
+			}
+			dirSizes[p] = total
+			dirOrder = append(dirOrder, p)
+			return total, nil
+		}
+
+		total, err := walk(root)
+		if err != nil {
+			fmt.Fprintf(ioCfg.Err, "du: %v\n", err)
+			code = 1
+			continue
+		}
+		if summaryOnly || len(dirOrder) == 0 {
+			fmt.Fprintf(ioCfg.Out, "%10s\t%s\n", formatSize(total, human), root)
+			continue
+		}
+		for _, d := range dirOrder {
+			if _, err := fmt.Fprintf(ioCfg.Out, "%10s\t%s\n", formatSize(dirSizes[d], human), d); err != nil && shell.IsBrokenPipe(err) {
+				return 0
+			}
+		}
+	}
+	return code
+}
+
+func cmdBasename(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: basename <path> [suffix]")
+		return 1
+	}
+	base := filepath.Base(args[1])
+	if len(args) >= 3 && args[2] != "" {
+		base = strings.TrimSuffix(base, args[2])
+	}
+	fmt.Fprintln(ioCfg.Out, base)
+	return 0
+}
+
+func cmdDirname(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: dirname <path>")
+		return 1
+	}
+	fmt.Fprintln(ioCfg.Out, filepath.Dir(args[1]))
+	return 0
+}
+
+func cmdRealpath(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: realpath <path...>")
+		return 1
+	}
+	code := 0
+	for _, p := range args[1:] {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			fmt.Fprintf(ioCfg.Err, "realpath: %v\n", err)
+			code = 1
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = resolved
+		}
+		fmt.Fprintln(ioCfg.Out, abs)
+	}
+	return code
+}

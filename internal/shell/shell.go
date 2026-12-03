@@ -718,3 +718,53 @@ func (sh *Shell) execExternal(ctx context.Context, args []string, ioCfg IO) int 
 }
 
 // FormatPrompt builds the interactive prompt string.
+func (sh *Shell) FormatPrompt() string {
+	wd, err := os.Getwd()
+	if err != nil {
+		wd = "?"
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if strings.EqualFold(wd, home) {
+			wd = "~"
+		} else if len(wd) > len(home) && strings.EqualFold(wd[:len(home)], home) && (wd[len(home)] == '\\' || wd[len(home)] == '/') {
+			wd = "~" + wd[len(home):]
+		}
+	}
+
+	user := os.Getenv("USERNAME")
+	if user == "" {
+		user = os.Getenv("USER")
+	}
+	if user == "" {
+		user = "user"
+	}
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "localhost"
+	}
+
+	if !sh.ColorEnabled {
+		if sh.LastExitCode != 0 {
+			return fmt.Sprintf("[%d] %s@%s %s > ", sh.LastExitCode, user, host, wd)
+		}
+		return fmt.Sprintf("%s@%s %s > ", user, host, wd)
+	}
+
+	const (
+		reset  = "\033[0m"
+		cyan   = "\033[36m"
+		green  = "\033[32m"
+		yellow = "\033[33m"
+		red    = "\033[31m"
+		bold   = "\033[1m"
+	)
+
+	status := ""
+	if sh.LastExitCode != 0 {
+		status = fmt.Sprintf("%s[%d]%s ", red, sh.LastExitCode, reset)
+	}
+	return fmt.Sprintf("%s%s%s@%s%s %s%s%s %s>%s ",
+		status, bold+green, user, host, reset,
+		cyan, wd, reset,
+		yellow, reset)
+}

@@ -818,3 +818,110 @@ func cmdRm(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int
 	}
 	return code
 }
+
+func parseLineCountArgs(args []string, defaultN int) (int, []string, error) {
+	n := defaultN
+	var files []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-n" {
+			if i+1 >= len(args) {
+				return 0, nil, fmt.Errorf("-n requires a count")
+			}
+			val, err := strconv.Atoi(args[i+1])
+			if err != nil || val < 0 {
+				return 0, nil, fmt.Errorf("invalid line count '%s'", args[i+1])
+			}
+			n = val
+			i++
+			continue
+		}
+		if strings.HasPrefix(args[i], "-n") && len(args[i]) > 2 {
+			val, err := strconv.Atoi(args[i][2:])
+			if err != nil || val < 0 {
+				return 0, nil, fmt.Errorf("invalid line count '%s'", args[i][2:])
+			}
+			n = val
+			continue
+		}
+		files = append(files, args[i])
+	}
+	return n, files, nil
+}
+
+func cmdHead(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	n, files, err := parseLineCountArgs(args[1:], 10)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "head: %v\n", err)
+		return 1
+	}
+	readers, cleanup, err := openInputFiles(files, ioCfg.In)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "head: %v\n", err)
+		return 1
+	}
+	defer cleanup()
+
+	for idx, nr := range readers {
+		if len(readers) > 1 {
+			if idx > 0 {
+				fmt.Fprintln(ioCfg.Out)
+			}
+			fmt.Fprintf(ioCfg.Out, "==> %s <==\n", nr.name)
+		}
+		scanner := bufio.NewScanner(nr.r)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for count := 0; count < n && scanner.Scan(); count++ {
+			fmt.Fprintln(ioCfg.Out, scanner.Text())
+		}
+		if err := scanner.Err(); err != nil {
+			fmt.Fprintf(ioCfg.Err, "head: %v\n", err)
+			return 1
+		}
+	}
+	return 0
+}
+
+func cmdTail(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	n, files, err := parseLineCountArgs(args[1:], 10)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "tail: %v\n", err)
+		return 1
+	}
+	readers, cleanup, err := openInputFiles(files, ioCfg.In)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "tail: %v\n", err)
+		return 1
+	}
+	defer cleanup()
+
+	for idx, nr := range readers {
+		if len(readers) > 1 {
+			if idx > 0 {
+				fmt.Fprintln(ioCfg.Out)
+			}
+			fmt.Fprintf(ioCfg.Out, "==> %s <==\n", nr.name)
+		}
+		ring := make([]string, 0, n)
+		scanner := bufio.NewScanner(nr.r)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			if n == 0 {
+				continue
+			}
+			if len(ring) < n {
+				ring = append(ring, scanner.Text())
+			} else {
+				copy(ring, ring[1:])
+				ring[n-1] = scanner.Text()
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			fmt.Fprintf(ioCfg.Err, "tail: %v\n", err)
+			return 1
+		}
+		for _, line := range ring {
+			fmt.Fprintln(ioCfg.Out, line)
+		}
+	}
+	return 0
+}

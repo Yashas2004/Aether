@@ -322,3 +322,81 @@ func cmdSleep(ctx context.Context, _ *shell.Shell, args []string, ioCfg shell.IO
 		return 0
 	}
 }
+
+func cmdDf(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, _ := parseFlags(args[1:])
+	human := flags['h']
+
+	disks, err := platform.GetDisks()
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "df: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(ioCfg.Out, "%-8s %-10s %12s %12s %12s %6s\n", "Drive", "Type", "Size", "Used", "Avail", "Use%")
+	for _, d := range disks {
+		used := uint64(0)
+		if d.Total >= d.Free {
+			used = d.Total - d.Free
+		}
+		pct := 0.0
+		if d.Total > 0 {
+			pct = float64(used) * 100.0 / float64(d.Total)
+		}
+		fmt.Fprintf(ioCfg.Out, "%-8s %-10s %12s %12s %12s %5.1f%%\n",
+			d.Mount,
+			d.Type,
+			formatSize(int64(d.Total), human),
+			formatSize(int64(used), human),
+			formatSize(int64(d.Available), human),
+			pct,
+		)
+	}
+	return 0
+}
+
+func cmdSysinfo(_ context.Context, _ *shell.Shell, _ []string, ioCfg shell.IO) int {
+	host, _ := os.Hostname()
+	u, err := user.Current()
+	userName := os.Getenv("USERNAME")
+	if err == nil && u != nil {
+		userName = u.Username
+	}
+	mem, memErr := platform.GetMemoryAndUptime()
+
+	fmt.Fprintf(ioCfg.Out, "Host:      %s\n", host)
+	fmt.Fprintf(ioCfg.Out, "User:      %s\n", userName)
+	fmt.Fprintf(ioCfg.Out, "OS/Arch:   %s/%s\n", runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(ioCfg.Out, "CPUs:      %d\n", runtime.NumCPU())
+	if memErr == nil && mem.TotalPhys > 0 {
+		used := mem.TotalPhys - mem.AvailPhys
+		fmt.Fprintf(ioCfg.Out, "Memory:    %s / %s (%d%% used)\n",
+			formatSize(int64(used), true),
+			formatSize(int64(mem.TotalPhys), true),
+			mem.UsedPct,
+		)
+		fmt.Fprintf(ioCfg.Out, "Uptime:    %s\n", formatDuration(mem.Uptime))
+	}
+	return 0
+}
+
+func cmdUptime(_ context.Context, _ *shell.Shell, _ []string, ioCfg shell.IO) int {
+	mem, err := platform.GetMemoryAndUptime()
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "uptime: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(ioCfg.Out, "up %s (now %s)\n", formatDuration(mem.Uptime), time.Now().Format("15:04:05"))
+	return 0
+}
+
+func formatDuration(d time.Duration) string {
+	totalSec := int64(d.Seconds())
+	days := totalSec / 86400
+	hours := (totalSec % 86400) / 3600
+	mins := (totalSec % 3600) / 60
+	secs := totalSec % 60
+	if days > 0 {
+		return fmt.Sprintf("%dd %02dh %02dm %02ds", days, hours, mins, secs)
+	}
+	return fmt.Sprintf("%02dh %02dm %02ds", hours, mins, secs)
+}

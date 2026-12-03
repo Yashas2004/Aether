@@ -400,3 +400,87 @@ func formatDuration(d time.Duration) string {
 	}
 	return fmt.Sprintf("%02dh %02dm %02ds", hours, mins, secs)
 }
+
+func cmdWhoami(_ context.Context, _ *shell.Shell, _ []string, ioCfg shell.IO) int {
+	if u, err := user.Current(); err == nil && u != nil {
+		fmt.Fprintln(ioCfg.Out, u.Username)
+		return 0
+	}
+	name := os.Getenv("USERNAME")
+	if name == "" {
+		name = os.Getenv("USER")
+	}
+	fmt.Fprintln(ioCfg.Out, name)
+	return 0
+}
+
+func cmdHostname(_ context.Context, _ *shell.Shell, _ []string, ioCfg shell.IO) int {
+	host, err := os.Hostname()
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "hostname: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(ioCfg.Out, host)
+	return 0
+}
+
+func cmdUname(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, _ := parseFlags(args[1:])
+	if flags['a'] {
+		host, _ := os.Hostname()
+		fmt.Fprintf(ioCfg.Out, "Myshell (%s %s) host=%s go=%s\n", runtime.GOOS, runtime.GOARCH, host, runtime.Version())
+		return 0
+	}
+	fmt.Fprintf(ioCfg.Out, "%s/%s\n", runtime.GOOS, runtime.GOARCH)
+	return 0
+}
+
+func cmdDate(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	now := time.Now()
+	if len(args) > 1 && strings.HasPrefix(args[1], "+") {
+		fmt.Fprintln(ioCfg.Out, formatStrftime(now, args[1][1:]))
+		return 0
+	}
+	fmt.Fprintln(ioCfg.Out, now.Format("Mon Jan 02 15:04:05 MST 2006"))
+	return 0
+}
+
+func formatStrftime(t time.Time, f string) string {
+	repl := strings.NewReplacer(
+		"%Y", "2006",
+		"%m", "01",
+		"%d", "02",
+		"%H", "15",
+		"%M", "04",
+		"%S", "05",
+		"%a", "Mon",
+		"%b", "Jan",
+		"%Z", "MST",
+	)
+	return t.Format(repl.Replace(f))
+}
+
+func cmdWhich(_ context.Context, sh *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: which <command...>")
+		return 1
+	}
+	code := 0
+	for _, name := range args[1:] {
+		if def, ok := sh.GetAlias(name); ok {
+			fmt.Fprintf(ioCfg.Out, "%s: aliased to %s\n", name, def)
+			continue
+		}
+		if b, ok := sh.LookupBuiltin(name); ok {
+			fmt.Fprintf(ioCfg.Out, "%s: shell built-in (%s)\n", name, b.Name)
+			continue
+		}
+		if p, err := exec.LookPath(name); err == nil {
+			fmt.Fprintln(ioCfg.Out, p)
+			continue
+		}
+		fmt.Fprintf(ioCfg.Err, "%s not found\n", name)
+		code = 1
+	}
+	return code
+}

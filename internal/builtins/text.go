@@ -554,3 +554,105 @@ func cmdTr(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int
 	fmt.Fprint(ioCfg.Out, b.String())
 	return 0
 }
+
+func cmdTee(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, files := parseFlags(args[1:])
+	appendMode := flags['a']
+
+	writers := []io.Writer{ioCfg.Out}
+	var opened []*os.File
+	defer func() {
+		for _, f := range opened {
+			_ = f.Close()
+		}
+	}()
+
+	openFlags := os.O_CREATE | os.O_WRONLY
+	if appendMode {
+		openFlags |= os.O_APPEND
+	} else {
+		openFlags |= os.O_TRUNC
+	}
+
+	code := 0
+	for _, path := range files {
+		f, err := os.OpenFile(path, openFlags, 0o644)
+		if err != nil {
+			fmt.Fprintf(ioCfg.Err, "tee: %v\n", err)
+			code = 1
+			continue
+		}
+		opened = append(opened, f)
+		writers = append(writers, f)
+	}
+
+	mw := io.MultiWriter(writers...)
+	if _, err := io.Copy(mw, ioCfg.In); err != nil && !shell.IsBrokenPipe(err) {
+		fmt.Fprintf(ioCfg.Err, "tee: %v\n", err)
+		return 1
+	}
+	return code
+}
+
+func cmdSeq(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	nums := args[1:]
+	if len(nums) == 0 || len(nums) > 3 {
+		fmt.Fprintln(ioCfg.Err, "usage: seq [first [incr]] last")
+		return 1
+	}
+	parseNum := func(s string) (int, error) {
+		return strconv.Atoi(s)
+	}
+	first, incr, last := 1, 1, 1
+	var err error
+	switch len(nums) {
+	case 1:
+		last, err = parseNum(nums[0])
+	case 2:
+		first, err = parseNum(nums[0])
+		if err == nil {
+			last, err = parseNum(nums[1])
+		}
+	case 3:
+		first, err = parseNum(nums[0])
+		if err == nil {
+			incr, err = parseNum(nums[1])
+		}
+		if err == nil {
+			last, err = parseNum(nums[2])
+		}
+	}
+	if err != nil || incr == 0 {
+		fmt.Fprintln(ioCfg.Err, "seq: invalid integer arguments")
+		return 1
+	}
+	for i := first; (incr > 0 && i <= last) || (incr < 0 && i >= last); i += incr {
+		if _, err := fmt.Fprintln(ioCfg.Out, i); err != nil {
+			if shell.IsBrokenPipe(err) {
+				return 0
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+func cmdSha256sum(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	readers, cleanup, err := openInputFiles(args[1:], ioCfg.In)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "sha256sum: %v\n", err)
+		return 1
+	}
+	defer cleanup()
+
+	for _, nr := range readers {
+		h := sha256.New()
+		if _, err := io.Copy(h, nr.r); err != nil {
+			fmt.Fprintf(ioCfg.Err, "sha256sum: %v\n", err)
+			return 1
+		}
+		sum := hex.EncodeToString(h.Sum(nil))
+		fmt.Fprintf(ioCfg.Out, "%s  %s\n", sum, nr.name)
+	}
+	return 0
+}

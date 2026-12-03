@@ -292,3 +292,104 @@ func grepReader(re *regexp.Regexp, name string, r io.Reader, out io.Writer, show
 	}
 	return matches > 0
 }
+
+func cmdSort(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, files := parseFlags(args[1:])
+	reverse := flags['r']
+	numeric := flags['n']
+	unique := flags['u']
+
+	readers, cleanup, err := openInputFiles(files, ioCfg.In)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "sort: %v\n", err)
+		return 1
+	}
+	defer cleanup()
+
+	var lines []string
+	for _, nr := range readers {
+		scanner := bufio.NewScanner(nr.r)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			lines = append(lines, scanner.Text())
+		}
+		if err := scanner.Err(); err != nil {
+			fmt.Fprintf(ioCfg.Err, "sort: %v\n", err)
+			return 1
+		}
+	}
+
+	sort.SliceStable(lines, func(i, j int) bool {
+		less := false
+		if numeric {
+			a, errA := strconv.ParseFloat(strings.TrimSpace(lines[i]), 64)
+			b, errB := strconv.ParseFloat(strings.TrimSpace(lines[j]), 64)
+			if errA == nil && errB == nil {
+				less = a < b
+			} else {
+				less = lines[i] < lines[j]
+			}
+		} else {
+			less = lines[i] < lines[j]
+		}
+		if reverse {
+			return !less && lines[i] != lines[j]
+		}
+		return less
+	})
+
+	for i, l := range lines {
+		if unique && i > 0 && l == lines[i-1] {
+			continue
+		}
+		fmt.Fprintln(ioCfg.Out, l)
+	}
+	return 0
+}
+
+func cmdUniq(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, files := parseFlags(args[1:])
+	showCount := flags['c']
+	onlyDup := flags['d']
+
+	readers, cleanup, err := openInputFiles(files, ioCfg.In)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "uniq: %v\n", err)
+		return 1
+	}
+	defer cleanup()
+
+	type entry struct {
+		line  string
+		count int
+	}
+	var entries []entry
+	for _, nr := range readers {
+		scanner := bufio.NewScanner(nr.r)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if len(entries) > 0 && entries[len(entries)-1].line == line {
+				entries[len(entries)-1].count++
+			} else {
+				entries = append(entries, entry{line: line, count: 1})
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			fmt.Fprintf(ioCfg.Err, "uniq: %v\n", err)
+			return 1
+		}
+	}
+
+	for _, e := range entries {
+		if onlyDup && e.count < 2 {
+			continue
+		}
+		if showCount {
+			fmt.Fprintf(ioCfg.Out, "%7d %s\n", e.count, e.line)
+		} else {
+			fmt.Fprintln(ioCfg.Out, e.line)
+		}
+	}
+	return 0
+}

@@ -484,3 +484,61 @@ func cmdWhich(_ context.Context, sh *shell.Shell, args []string, ioCfg shell.IO)
 	}
 	return code
 }
+
+func cmdClear(_ context.Context, _ *shell.Shell, _ []string, ioCfg shell.IO) int {
+	fmt.Fprint(ioCfg.Out, "\033[2J\033[H")
+	return 0
+}
+
+func cmdEnv(_ context.Context, sh *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) > 1 {
+		val, ok := sh.LookupEnv(args[1])
+		if !ok {
+			return 1
+		}
+		fmt.Fprintln(ioCfg.Out, val)
+		return 0
+	}
+	env := os.Environ()
+	sort.Strings(env)
+	for _, e := range env {
+		fmt.Fprintln(ioCfg.Out, e)
+	}
+	return 0
+}
+
+func cmdExport(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		env := os.Environ()
+		sort.Strings(env)
+		for _, e := range env {
+			fmt.Fprintln(ioCfg.Out, e)
+		}
+		return 0
+	}
+	code := 0
+	for _, item := range args[1:] {
+		k, v, ok := strings.Cut(item, "=")
+		if !ok || k == "" {
+			fmt.Fprintf(ioCfg.Err, "export: expected KEY=VALUE, got '%s'\n", item)
+			code = 1
+			continue
+		}
+		if err := os.Setenv(k, v); err != nil {
+			fmt.Fprintf(ioCfg.Err, "export: %v\n", err)
+			code = 1
+		}
+	}
+	return code
+}
+
+func cmdUnset(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) < 2 {
+		fmt.Fprintln(ioCfg.Err, "usage: unset <KEY...>")
+		return 1
+	}
+	for _, k := range args[1:] {
+		_ = os.Unsetenv(k)
+	}
+	return 0
+}

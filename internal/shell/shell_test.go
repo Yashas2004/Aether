@@ -51,3 +51,28 @@ func TestStderrToStdoutRedirect(t *testing.T) {
 		t.Fatalf("expected redirected error message in file, got %q", string(data))
 	}
 }
+
+func TestBrokenPipeSilentExit(t *testing.T) {
+	sh, out, errOut := newShell(t)
+	dir := t.TempDir()
+	bigFile := filepath.Join(dir, "lines.txt")
+	var content strings.Builder
+	for i := 0; i < 5000; i++ {
+		content.WriteString("line data entry\n")
+	}
+	if err := os.WriteFile(bigFile, []byte(content.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code := sh.Eval(context.Background(), `cat "`+bigFile+`" | head -n 2`)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d", code)
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("expected no broken pipe noise on stderr, got %q", errOut.String())
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines from head, got %d", len(lines))
+	}
+}

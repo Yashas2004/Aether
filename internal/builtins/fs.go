@@ -925,3 +925,71 @@ func cmdTail(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) i
 	}
 	return 0
 }
+
+func cmdWc(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, files := parseFlags(args[1:])
+	showL, showW, showC := flags['l'], flags['w'], flags['c']
+	if !showL && !showW && !showC {
+		showL, showW, showC = true, true, true
+	}
+
+	readers, cleanup, err := openInputFiles(files, ioCfg.In)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "wc: %v\n", err)
+		return 1
+	}
+	defer cleanup()
+
+	var totalL, totalW, totalC int
+	for _, nr := range readers {
+		data, err := io.ReadAll(nr.r)
+		if err != nil {
+			fmt.Fprintf(ioCfg.Err, "wc: %v\n", err)
+			return 1
+		}
+		lines, words, bytes := countStats(data)
+		totalL += lines
+		totalW += words
+		totalC += bytes
+		printWcRow(ioCfg.Out, lines, words, bytes, nr.name, showL, showW, showC, len(files) > 0)
+	}
+	if len(readers) > 1 {
+		printWcRow(ioCfg.Out, totalL, totalW, totalC, "total", showL, showW, showC, true)
+	}
+	return 0
+}
+
+func countStats(data []byte) (lines, words, bytes int) {
+	bytes = len(data)
+	inWord := false
+	for _, b := range data {
+		if b == '\n' {
+			lines++
+		}
+		if unicode.IsSpace(rune(b)) {
+			inWord = false
+		} else if !inWord {
+			inWord = true
+			words++
+		}
+	}
+	return lines, words, bytes
+}
+
+func printWcRow(out io.Writer, l, w, c int, name string, showL, showW, showC, showName bool) {
+	var parts []string
+	if showL {
+		parts = append(parts, fmt.Sprintf("%7d", l))
+	}
+	if showW {
+		parts = append(parts, fmt.Sprintf("%7d", w))
+	}
+	if showC {
+		parts = append(parts, fmt.Sprintf("%7d", c))
+	}
+	line := strings.Join(parts, " ")
+	if showName && name != "-" {
+		line += " " + name
+	}
+	fmt.Fprintln(out, line)
+}

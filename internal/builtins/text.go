@@ -169,3 +169,126 @@ func unescapeText(s string) string {
 	}
 	return b.String()
 }
+
+func cmdGrep(_ context.Context, _ *shell.Shell, args []string, ioCfg shell.IO) int {
+	flags, rest := parseFlags(args[1:])
+	if len(rest) == 0 {
+		fmt.Fprintln(ioCfg.Err, "usage: grep [-invcr] <pattern> [path...]")
+		return 2
+	}
+
+	ignoreCase := flags['i']
+	showLineNum := flags['n']
+	invert := flags['v']
+	countOnly := flags['c']
+	recursive := flags['r'] || flags['R']
+
+	pat := rest[0]
+	if ignoreCase {
+		pat = "(?i)" + pat
+	}
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "grep: invalid pattern: %v\n", err)
+		return 2
+	}
+
+	targets := rest[1:]
+	if len(targets) == 0 {
+		if recursive {
+			targets = []string{"."}
+		} else {
+			matched := grepReader(re, "", ioCfg.In, ioCfg.Out, false, showLineNum, invert, countOnly, ioCfg.IsTTY)
+			if matched {
+				return 0
+			}
+			return 1
+		}
+	}
+
+	var filePaths []string
+	for _, t := range targets {
+		info, err := os.Stat(t)
+		if err != nil {
+			fmt.Fprintf(ioCfg.Err, "grep: %v\n", err)
+			return 2
+		}
+		if info.IsDir() {
+			if !recursive {
+				fmt.Fprintf(ioCfg.Err, "grep: %s: is a directory (use -r)\n", t)
+				continue
+			}
+			_ = filepath.WalkDir(t, func(p string, d fs.DirEntry, walkErr error) error {
+				if walkErr == nil && !d.IsDir() {
+					filePaths = append(filePaths, p)
+				}
+				return nil
+			})
+		} else {
+			filePaths = append(filePaths, t)
+		}
+	}
+
+	multiFile := len(filePaths) > 1
+	anyMatch := false
+	for _, fp := range filePaths {
+		f, err := os.Open(fp)
+		if err != nil {
+			fmt.Fprintf(ioCfg.Err, "grep: %v\n", err)
+			continue
+		}
+		matched := grepReader(re, fp, f, ioCfg.Out, multiFile, showLineNum, invert, countOnly, ioCfg.IsTTY)
+		_ = f.Close()
+		if matched {
+			anyMatch = true
+		}
+	}
+
+	if anyMatch {
+		return 0
+	}
+	return 1
+}
+
+func grepReader(re *regexp.Regexp, name string, r io.Reader, out io.Writer, showName, showLine, invert, countOnly, color bool) bool {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	lineNo := 0
+	matches := 0
+
+	for scanner.Scan() {
+		lineNo++
+		line := scanner.Text()
+		hit := re.MatchString(line)
+		if invert {
+			hit = !hit
+		}
+		if !hit {
+			continue
+		}
+		matches++
+		if countOnly {
+			continue
+		}
+		rendered := line
+		if color && !invert {
+			rendered = re.ReplaceAllString(line, "\033[1;31m$0\033[0m")
+		}
+		var prefix string
+		if showName && name != "" {
+			prefix += name + ":"
+		}
+		if showLine {
+			prefix += strconv.Itoa(lineNo) + ":"
+		}
+		fmt.Fprintf(out, "%s%s\n", prefix, rendered)
+	}
+	if countOnly {
+		if showName && name != "" {
+			fmt.Fprintf(out, "%s:%d\n", name, matches)
+		} else {
+			fmt.Fprintf(out, "%d\n", matches)
+		}
+	}
+	return matches > 0
+}

@@ -681,3 +681,40 @@ func applyRedirects(redirects []parser.Redirect, base IO) (IO, []io.Closer, erro
 	}
 	return out, closers, nil
 }
+
+func (sh *Shell) execExternal(ctx context.Context, args []string, ioCfg IO) int {
+	name := args[0]
+	resolved, err := exec.LookPath(name)
+	if err != nil {
+		fmt.Fprintf(ioCfg.Err, "myshell: command not found: %s\n", name)
+		return 127
+	}
+
+	ext := strings.ToLower(filepath.Ext(resolved))
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" && (ext == ".bat" || ext == ".cmd") {
+		cmdArgs := append([]string{"/C", resolved}, args[1:]...)
+		cmd = exec.CommandContext(ctx, "cmd.exe", cmdArgs...)
+	} else {
+		cmd = exec.CommandContext(ctx, resolved, args[1:]...)
+	}
+
+	cmd.Stdin = ioCfg.In
+	cmd.Stdout = ioCfg.Out
+	cmd.Stderr = ioCfg.Err
+
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode()
+		}
+		if ctx.Err() != nil {
+			return 130
+		}
+		fmt.Fprintf(ioCfg.Err, "myshell: %s: %v\n", name, err)
+		return 1
+	}
+	return 0
+}
+
+// FormatPrompt builds the interactive prompt string.

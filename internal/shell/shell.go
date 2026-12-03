@@ -484,3 +484,66 @@ func (sh *Shell) expandAliases(args []string) []string {
 	}
 	return cur
 }
+
+func (sh *Shell) execPipeline(ctx context.Context, pl parser.Pipeline) int {
+	n := len(pl.Commands)
+	if n == 0 {
+		return 0
+	}
+
+	if n == 1 {
+		return sh.execSingle(ctx, pl.Commands[0], IO{
+			In:    sh.Stdin,
+			Out:   sh.Stdout,
+			Err:   sh.Stderr,
+			IsTTY: sh.IsTTY,
+		})
+	}
+
+	// Connect stages via io.Pipe.
+	type stagePipes struct {
+		r *io.PipeReader
+		w *io.PipeWriter
+	}
+	pipes := make([]stagePipes, n-1)
+	for i := 0; i < n-1; i++ {
+		r, w := io.Pipe()
+		pipes[i] = stagePipes{r: r, w: w}
+	}
+
+	codes := make([]int, n)
+	var wg sync.WaitGroup
+	wg.Add(n)
+
+	for i := 0; i < n; i++ {
+		idx := i
+		cmd := pl.Commands[idx]
+		stageIO := IO{
+			In:    sh.Stdin,
+			Out:   sh.Stdout,
+			Err:   sh.Stderr,
+			IsTTY: false,
+		}
+		if idx > 0 {
+			stageIO.In = pipes[idx-1].r
+		}
+		if idx < n-1 {
+			stageIO.Out = pipes[idx].w
+		}
+
+		go func() {
+			defer wg.Done()
+			code := sh.execSingle(ctx, cmd, stageIO)
+			codes[idx] = code
+			if idx < n-1 {
+				_ = pipes[idx].w.Close()
+			}
+			if idx > 0 {
+				_ = pipes[idx-1].r.Close()
+			}
+		}()
+	}
+
+	wg.Wait()
+	return codes[n-1]
+}

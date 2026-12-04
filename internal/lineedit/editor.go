@@ -337,3 +337,147 @@ func longestCommonPrefix(items []string) string {
 }
 
 // DefaultCompleter creates a Tab completer for built-in commands, aliases, PATH binaries, and file paths.
+func DefaultCompleter(cmdNamesFn func() []string) Completer {
+	return func(buf []rune, cursor int) (int, []string) {
+		before := string(buf[:cursor])
+		tokenStart := findTokenStart(buf, cursor)
+		token := string(buf[tokenStart:cursor])
+
+		// Determine if we are completing a command name (first token after start or | ; && ||).
+		isCmdPos := isCommandPosition(before[:len(before)-len(token)])
+
+		var matches []string
+		seen := make(map[string]bool)
+		addMatch := func(m string) {
+			if !seen[m] {
+				seen[m] = true
+				matches = append(matches, m)
+			}
+		}
+
+		if isCmdPos && !strings.ContainsAny(token, `/\`) {
+			lower := strings.ToLower(token)
+			for _, cmd := range cmdNamesFn() {
+				if strings.HasPrefix(strings.ToLower(cmd), lower) {
+					addMatch(cmd)
+				}
+			}
+			for _, exe := range matchPathExecutables(lower) {
+				addMatch(exe)
+			}
+		}
+
+		for _, pathMatch := range matchFilesystem(token) {
+			addMatch(pathMatch)
+		}
+
+		sort.Strings(matches)
+		return tokenStart, matches
+	}
+}
+
+func findTokenStart(buf []rune, cursor int) int {
+	inSingle := false
+	inDouble := false
+	start := 0
+	for i := 0; i < cursor; i++ {
+		ch := buf[i]
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if !inSingle && !inDouble && (ch == ' ' || ch == '\t' || ch == '|' || ch == ';' || ch == '<' || ch == '>') {
+			start = i + 1
+		}
+	}
+	return start
+}
+
+func isCommandPosition(prefixBeforeToken string) bool {
+	trimmed := strings.TrimSpace(prefixBeforeToken)
+	if trimmed == "" {
+		return true
+	}
+	return strings.HasSuffix(trimmed, "|") ||
+		strings.HasSuffix(trimmed, ";") ||
+		strings.HasSuffix(trimmed, "&&") ||
+		strings.HasSuffix(trimmed, "||")
+}
+
+func matchPathExecutables(lowerPrefix string) []string {
+	if lowerPrefix == "" {
+		return nil // avoid dumping thousands of PATH binaries on empty Tab
+	}
+	pathEnv := os.Getenv("PATH")
+	if pathEnv == "" {
+		return nil
+	}
+	var out []string
+	for _, dir := range filepath.SplitList(pathEnv) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if strings.HasPrefix(strings.ToLower(name), lowerPrefix) {
+				out = append(out, name)
+			}
+		}
+	}
+	return out
+}
+
+func matchFilesystem(rawToken string) []string {
+	quoted := strings.HasPrefix(rawToken, `"`)
+	clean := strings.TrimPrefix(rawToken, `"`)
+
+	dirPart := ""
+	basePrefix := clean
+	if idx := strings.LastIndexAny(clean, `/\`); idx >= 0 {
+		dirPart = clean[:idx+1]
+		basePrefix = clean[idx+1:]
+	}
+
+	searchDir := dirPart
+	if searchDir == "" {
+		searchDir = "."
+	} else if strings.HasPrefix(searchDir, "~/") || strings.HasPrefix(searchDir, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			searchDir = filepath.Join(home, searchDir[2:])
+		}
+	}
+
+	entries, err := os.ReadDir(searchDir)
+	if err != nil {
+		return nil
+	}
+
+	lowerBase := strings.ToLower(basePrefix)
+	var out []string
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(strings.ToLower(name), lowerBase) {
+			continue
+		}
+		candidate := dirPart + name
+		if e.IsDir() {
+			candidate += string(filepath.Separator)
+		}
+		if quoted || strings.ContainsRune(candidate, ' ') {
+			candidate = `"` + candidate
+			if !e.IsDir() {
+				candidate += `"`
+			}
+		}
+		out = append(out, candidate)
+	}
+	return out
+}

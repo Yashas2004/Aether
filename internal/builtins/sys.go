@@ -635,3 +635,56 @@ func cmdTime(ctx context.Context, sh *shell.Shell, args []string, ioCfg shell.IO
 	fmt.Fprintf(ioCfg.Err, "\nelapsed: %s\n", elapsed.Round(time.Millisecond))
 	return code
 }
+
+func cmdExit(_ context.Context, sh *shell.Shell, args []string, ioCfg shell.IO) int {
+	code := sh.LastExitCode
+	if len(args) > 1 {
+		v, err := strconv.Atoi(args[1])
+		if err != nil {
+			fmt.Fprintf(ioCfg.Err, "exit: numeric argument required: %s\n", args[1])
+			code = 2
+		} else {
+			code = v
+		}
+	}
+	sh.ShouldExit = true
+	sh.ExitCode = code
+	return code
+}
+
+func cmdHelp(_ context.Context, sh *shell.Shell, args []string, ioCfg shell.IO) int {
+	if len(args) > 1 {
+		b, ok := sh.LookupBuiltin(args[1])
+		if !ok {
+			fmt.Fprintf(ioCfg.Err, "help: no built-in help for '%s'\n", args[1])
+			return 1
+		}
+		fmt.Fprintf(ioCfg.Out, "Name:     %s\n", b.Name)
+		if len(b.Aliases) > 0 {
+			fmt.Fprintf(ioCfg.Out, "Aliases:  %s\n", strings.Join(b.Aliases, ", "))
+		}
+		fmt.Fprintf(ioCfg.Out, "Category: %s\n", b.Category)
+		fmt.Fprintf(ioCfg.Out, "Usage:    %s\n", b.Usage)
+		fmt.Fprintf(ioCfg.Out, "Summary:  %s\n", b.Summary)
+		return 0
+	}
+
+	fmt.Fprintln(ioCfg.Out, "Myshell Built-in Commands (use 'help <cmd>' for details):")
+	fmt.Fprintln(ioCfg.Out)
+
+	curCat := ""
+	for _, b := range sh.Builtins() {
+		if b.Category != curCat {
+			curCat = b.Category
+			fmt.Fprintf(ioCfg.Out, "[%s]\n", curCat)
+		}
+		aliasNote := ""
+		if len(b.Aliases) > 0 {
+			aliasNote = fmt.Sprintf(" (aka %s)", strings.Join(b.Aliases, ", "))
+		}
+		fmt.Fprintf(ioCfg.Out, "  %-10s %-34s %s%s\n", b.Name, b.Usage, b.Summary, aliasNote)
+	}
+	fmt.Fprintln(ioCfg.Out)
+	fmt.Fprintln(ioCfg.Out, "Operators: | (pipe), < > >> 2> 2>> &> 2>&1 (redirect), ; && || (chain), $(cmd), $VAR %VAR% ~ * ?")
+	return 0
+}

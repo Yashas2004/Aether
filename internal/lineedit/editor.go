@@ -42,3 +42,193 @@ func New(cfg Config) *Editor {
 }
 
 // ReadLine reads a single line interactively until Enter, EOF, or Ctrl+C.
+func (e *Editor) ReadLine() (string, error) {
+	r := bufio.NewReader(e.cfg.In)
+	var buf []rune
+	cursor := 0
+	histIdx := len(e.cfg.History)
+	draft := ""
+	tabCount := 0
+
+	e.redraw(buf, cursor)
+
+	for {
+		b, err := r.ReadByte()
+		if err != nil {
+			if len(buf) > 0 {
+				return string(buf), nil
+			}
+			return "", err
+		}
+
+		if b != '\t' {
+			tabCount = 0
+		}
+
+		switch b {
+		case '\r', '\n':
+			fmt.Fprint(e.cfg.Out, "\r\n")
+			return string(buf), nil
+
+		case 0x03: // Ctrl+C
+			fmt.Fprint(e.cfg.Out, "^C\r\n")
+			return "", ErrInterrupted
+
+		case 0x04: // Ctrl+D
+			if len(buf) == 0 {
+				fmt.Fprint(e.cfg.Out, "\r\n")
+				return "", io.EOF
+			}
+			// Forward delete if buffer is non-empty.
+			if cursor < len(buf) {
+				buf = append(buf[:cursor], buf[cursor+1:]...)
+				e.redraw(buf, cursor)
+			}
+
+		case 0x01: // Ctrl+A (Home)
+			cursor = 0
+			e.redraw(buf, cursor)
+
+		case 0x05: // Ctrl+E (End)
+			cursor = len(buf)
+			e.redraw(buf, cursor)
+
+		case 0x0b: // Ctrl+K (kill to end of line)
+			if cursor < len(buf) {
+				buf = buf[:cursor]
+				e.redraw(buf, cursor)
+			}
+
+		case 0x15: // Ctrl+U (kill to start of line)
+			if cursor > 0 {
+				buf = buf[cursor:]
+				cursor = 0
+				e.redraw(buf, cursor)
+			}
+
+		case 0x17: // Ctrl+W (delete previous word)
+			if cursor > 0 {
+				start := cursor
+				for start > 0 && buf[start-1] == ' ' {
+					start--
+				}
+				for start > 0 && buf[start-1] != ' ' {
+					start--
+				}
+				buf = append(buf[:start], buf[cursor:]...)
+				cursor = start
+				e.redraw(buf, cursor)
+			}
+
+		case 0x0c: // Ctrl+L (clear screen)
+			fmt.Fprint(e.cfg.Out, "\033[2J\033[H")
+			e.redraw(buf, cursor)
+
+		case 0x7f, 0x08: // Backspace
+			if cursor > 0 {
+				buf = append(buf[:cursor-1], buf[cursor:]...)
+				cursor--
+				e.redraw(buf, cursor)
+			}
+
+		case '\t': // Tab completion
+			if e.cfg.Complete == nil {
+				continue
+			}
+			tabCount++
+			tokenStart, matches := e.cfg.Complete(buf, cursor)
+			if len(matches) == 0 {
+				continue
+			}
+			if len(matches) == 1 {
+				replacement := []rune(matches[0])
+				if !strings.HasSuffix(matches[0], "/") && !strings.HasSuffix(matches[0], `\`) {
+					replacement = append(replacement, ' ')
+				}
+				buf = replaceSlice(buf, tokenStart, cursor, replacement)
+				cursor = tokenStart + len(replacement)
+				e.redraw(buf, cursor)
+				tabCount = 0
+				continue
+			}
+
+			lcp := longestCommonPrefix(matches)
+			current := string(buf[tokenStart:cursor])
+			if len(lcp) > len(current) {
+				rep := []rune(lcp)
+				buf = replaceSlice(buf, tokenStart, cursor, rep)
+				cursor = tokenStart + len(rep)
+				e.redraw(buf, cursor)
+				continue
+			}
+
+			if tabCount >= 2 {
+				fmt.Fprint(e.cfg.Out, "\r\n")
+				e.printColumns(matches)
+				e.redraw(buf, cursor)
+			}
+
+		case 0x1b: // Escape sequence
+			seq, ok := readEscSequence(r)
+			if !ok {
+				continue
+			}
+			switch seq {
+			case "[A", "OA": // Up
+				if histIdx > 0 {
+					if histIdx == len(e.cfg.History) {
+						draft = string(buf)
+					}
+					histIdx--
+					buf = []rune(e.cfg.History[histIdx])
+					cursor = len(buf)
+					e.redraw(buf, cursor)
+				}
+			case "[B", "OB": // Down
+				if histIdx < len(e.cfg.History) {
+					histIdx++
+					if histIdx == len(e.cfg.History) {
+						buf = []rune(draft)
+					} else {
+						buf = []rune(e.cfg.History[histIdx])
+					}
+					cursor = len(buf)
+					e.redraw(buf, cursor)
+				}
+			case "[C", "OC": // Right
+				if cursor < len(buf) {
+					cursor++
+					e.redraw(buf, cursor)
+				}
+			case "[D", "OD": // Left
+				if cursor > 0 {
+					cursor--
+					e.redraw(buf, cursor)
+				}
+			case "[H", "[1~", "OH": // Home
+				cursor = 0
+				e.redraw(buf, cursor)
+			case "[F", "[4~", "OF": // End
+				cursor = len(buf)
+				e.redraw(buf, cursor)
+			case "[3~": // Delete
+				if cursor < len(buf) {
+					buf = append(buf[:cursor], buf[cursor+1:]...)
+					e.redraw(buf, cursor)
+				}
+			}
+
+		default:
+			if b < 0x20 {
+				continue
+			}
+			rn, ok := readRuneFromFirstByte(b, r)
+			if !ok {
+				continue
+			}
+			buf = append(buf[:cursor], append([]rune{rn}, buf[cursor:]...)...)
+			cursor++
+			e.redraw(buf, cursor)
+		}
+	}
+}

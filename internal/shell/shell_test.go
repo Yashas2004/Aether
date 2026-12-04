@@ -76,3 +76,22 @@ func TestBrokenPipeSilentExit(t *testing.T) {
 		t.Fatalf("expected 2 lines from head, got %d", len(lines))
 	}
 }
+
+func TestMetricsTelemetry(t *testing.T) {
+	sh, out, errOut := newShell(t)
+	sh.Eval(context.Background(), `echo "x=$(printf ok)" | grep ok`)
+	sh.Eval(context.Background(), `false`)
+
+	snap := sh.Metrics.Snapshot()
+	if snap.CommandsTotal < 2 || snap.PipelinesRun < 1 || snap.SubstitutionsRun < 1 || snap.FailedCommands < 1 {
+		t.Fatalf("unexpected metrics snapshot: %+v", snap)
+	}
+
+	out.Reset()
+	if code := sh.Eval(context.Background(), `metrics --json`); code != 0 {
+		t.Fatalf("metrics --json failed: %s", errOut.String())
+	}
+	if !strings.Contains(out.String(), `"commands_total"`) || !strings.Contains(out.String(), `"p95_latency_ms"`) {
+		t.Fatalf("expected JSON telemetry fields, got %q", out.String())
+	}
+}

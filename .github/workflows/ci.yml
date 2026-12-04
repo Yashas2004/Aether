@@ -45,10 +45,10 @@ jobs:
           }
 
       - name: Coverage summary
-        run: go tool cover -func=coverage.out
+        run: go tool cover -func coverage.out
 
       - name: Benchmarks sanity check
         run: go test -bench . -benchtime 10ms -run NONE ./...
 
       - name: Build binary
-        run: go build -ldflags="-s -w" -o myshell${{ runner.os == 'Windows' && '.exe' || '' }} .
+        run: go build -ldflags "-s -w" -o myshell${{ runner.os == 'Windows' && '.exe' || '' }} .

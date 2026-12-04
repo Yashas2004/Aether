@@ -232,3 +232,108 @@ func (e *Editor) ReadLine() (string, error) {
 		}
 	}
 }
+
+func (e *Editor) redraw(buf []rune, cursor int) {
+	prompt := ""
+	if e.cfg.Prompt != nil {
+		prompt = e.cfg.Prompt()
+	}
+	fmt.Fprintf(e.cfg.Out, "\r%s%s\033[K", prompt, string(buf))
+	if tail := len(buf) - cursor; tail > 0 {
+		fmt.Fprintf(e.cfg.Out, "\033[%dD", tail)
+	}
+}
+
+func (e *Editor) printColumns(items []string) {
+	width := e.cfg.TermWidth()
+	if width <= 0 {
+		width = 80
+	}
+	maxLen := 0
+	for _, it := range items {
+		if len(it) > maxLen {
+			maxLen = len(it)
+		}
+	}
+	colWidth := maxLen + 2
+	if colWidth > width {
+		colWidth = width
+	}
+	cols := width / colWidth
+	if cols < 1 {
+		cols = 1
+	}
+	for i, it := range items {
+		fmt.Fprintf(e.cfg.Out, "%-*s", colWidth, it)
+		if (i+1)%cols == 0 || i == len(items)-1 {
+			fmt.Fprint(e.cfg.Out, "\r\n")
+		}
+	}
+}
+
+func readEscSequence(r *bufio.Reader) (string, bool) {
+	b1, err := r.ReadByte()
+	if err != nil {
+		return "", false
+	}
+	if b1 != '[' && b1 != 'O' {
+		return string([]byte{b1}), true
+	}
+	var seq []byte
+	seq = append(seq, b1)
+	for i := 0; i < 6; i++ {
+		b, err := r.ReadByte()
+		if err != nil {
+			break
+		}
+		seq = append(seq, b)
+		if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '~' {
+			break
+		}
+	}
+	return string(seq), true
+}
+
+func readRuneFromFirstByte(first byte, r *bufio.Reader) (rune, bool) {
+	if first < utf8.RuneSelf {
+		return rune(first), true
+	}
+	buf := []byte{first}
+	for !utf8.FullRune(buf) && len(buf) < utf8.UTFMax {
+		next, err := r.ReadByte()
+		if err != nil {
+			return 0, false
+		}
+		buf = append(buf, next)
+	}
+	rn, _ := utf8.DecodeRune(buf)
+	return rn, rn != utf8.RuneError
+}
+
+func replaceSlice(buf []rune, start, end int, rep []rune) []rune {
+	out := make([]rune, 0, len(buf)-(end-start)+len(rep))
+	out = append(out, buf[:start]...)
+	out = append(out, rep...)
+	out = append(out, buf[end:]...)
+	return out
+}
+
+func longestCommonPrefix(items []string) string {
+	if len(items) == 0 {
+		return ""
+	}
+	prefix := items[0]
+	for _, s := range items[1:] {
+		i := 0
+		for i < len(prefix) && i < len(s) && prefix[i] == s[i] {
+			i++
+		}
+		prefix = prefix[:i]
+		if prefix == "" {
+			break
+		}
+	}
+	return prefix
+}
+
+// DefaultCompleter creates a Tab completer for built-in commands, aliases, PATH binaries, and file paths.

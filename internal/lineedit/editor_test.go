@@ -79,3 +79,32 @@ func TestEditorCtrlCAndCtrlD(t *testing.T) {
 		t.Fatalf("expected io.EOF, got %v", err)
 	}
 }
+
+func TestEditorTabCompletion(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "alpha_report.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origWd, _ := os.Getwd()
+	_ = os.Chdir(dir)
+	t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+	// Complete "sysin" -> "sysinfo " and "alpha_" -> "alpha_report.txt "
+	input := "sysin\talpha_\t\r"
+	var out bytes.Buffer
+	ed := New(Config{
+		In:  strings.NewReader(input),
+		Out: &out,
+		Complete: DefaultCompleter(func() []string {
+			return []string{"sysinfo", "sort", "stat"}
+		}),
+	})
+
+	line, err := ed.ReadLine()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if line != "sysinfo alpha_report.txt " {
+		t.Fatalf("got %q, want %q", line, "sysinfo alpha_report.txt ")
+	}
+}

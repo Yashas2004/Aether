@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"myshell/internal/parser"
 )
@@ -64,6 +65,7 @@ type Shell struct {
 	Stdout       io.Writer
 	Stderr       io.Writer
 	IsTTY        bool
+	Metrics      *Metrics
 	substDepth   int
 }
 
@@ -79,6 +81,7 @@ func New(in io.Reader, out, errOut io.Writer, isTTY bool) *Shell {
 		Stdout:       out,
 		Stderr:       errOut,
 		IsTTY:        isTTY,
+		Metrics:      newMetrics(),
 	}
 	return sh
 }
@@ -306,7 +309,11 @@ func (sh *Shell) Eval(ctx context.Context, line string) int {
 		line = expanded
 	}
 
+	splitStart := time.Now()
 	rawItems, err := parser.SplitChain(line)
+	if sh.Metrics != nil {
+		sh.Metrics.recordParse(time.Since(splitStart))
+	}
 	if err != nil {
 		fmt.Fprintf(sh.Stderr, "myshell: %v\n", err)
 		sh.LastExitCode = 2
@@ -317,6 +324,7 @@ func (sh *Shell) Eval(ctx context.Context, line string) int {
 	}
 
 	runSegment := func(raw string) (int, bool) {
+		pStart := time.Now()
 		opts := parser.Options{
 			Lookup:   sh.LookupEnv,
 			LastExit: sh.LastExitCode,
@@ -325,12 +333,19 @@ func (sh *Shell) Eval(ctx context.Context, line string) int {
 			},
 		}
 		pl, parseErr := parser.ParsePipelineWithOptions(raw, opts)
+		if sh.Metrics != nil {
+			sh.Metrics.recordParse(time.Since(pStart))
+		}
 		if parseErr != nil {
 			fmt.Fprintf(sh.Stderr, "myshell: %v\n", parseErr)
 			sh.LastExitCode = 2
 			return 2, false
 		}
+		eStart := time.Now()
 		code := sh.execPipeline(ctx, pl)
+		if sh.Metrics != nil {
+			sh.Metrics.recordExec(time.Since(eStart), code)
+		}
 		sh.LastExitCode = code
 		return code, true
 	}
@@ -441,6 +456,9 @@ func (sh *Shell) evalCommandSubst(ctx context.Context, cmdStr string) (string, e
 	if sh.substDepth >= maxSubstDepth {
 		return "", fmt.Errorf("maximum command substitution depth (%d) exceeded", maxSubstDepth)
 	}
+	if sh.Metrics != nil {
+		sh.Metrics.substitutionsRun.Add(1)
+	}
 	var capture bytes.Buffer
 	sub := &Shell{
 		builtins:     sh.builtins,
@@ -453,6 +471,7 @@ func (sh *Shell) evalCommandSubst(ctx context.Context, cmdStr string) (string, e
 		Stdout:       &capture,
 		Stderr:       sh.Stderr,
 		IsTTY:        false,
+		Metrics:      sh.Metrics,
 		substDepth:   sh.substDepth + 1,
 	}
 	code := sub.Eval(ctx, cmdStr)
@@ -498,6 +517,10 @@ func (sh *Shell) execPipeline(ctx context.Context, pl parser.Pipeline) int {
 			Err:   sh.Stderr,
 			IsTTY: sh.IsTTY,
 		})
+	}
+
+	if sh.Metrics != nil {
+		sh.Metrics.pipelinesRun.Add(1)
 	}
 
 	// Connect stages via io.Pipe.
@@ -576,9 +599,15 @@ func (sh *Shell) execSingle(ctx context.Context, cmd parser.Command, baseIO IO) 
 	}()
 
 	if b, ok := sh.LookupBuiltin(args[0]); ok {
+		if sh.Metrics != nil {
+			sh.Metrics.builtinsRun.Add(1)
+		}
 		return b.Run(ctx, sh, args, ioCfg)
 	}
 
+	if sh.Metrics != nil {
+		sh.Metrics.externalsRun.Add(1)
+	}
 	return sh.execExternal(ctx, args, ioCfg)
 }
 
@@ -589,7 +618,13 @@ func (sh *Shell) ExecArgs(ctx context.Context, args []string, ioCfg IO) int {
 	}
 	expanded := sh.expandAliases(args)
 	if b, ok := sh.LookupBuiltin(expanded[0]); ok {
+		if sh.Metrics != nil {
+			sh.Metrics.builtinsRun.Add(1)
+		}
 		return b.Run(ctx, sh, expanded, ioCfg)
+	}
+	if sh.Metrics != nil {
+		sh.Metrics.externalsRun.Add(1)
 	}
 	return sh.execExternal(ctx, expanded, ioCfg)
 }

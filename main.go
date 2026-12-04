@@ -154,3 +154,31 @@ func main() {
 	}
 	os.Exit(sh.ExitCode)
 }
+
+func readLogicalLine(r *bufio.Reader) (string, error) {
+	var full strings.Builder
+	for {
+		part, err := r.ReadString('\n')
+		trimmedRight := strings.TrimRight(part, "\r\n")
+		if strings.HasSuffix(trimmedRight, "\\") && !strings.HasSuffix(trimmedRight, "\\\\") {
+			full.WriteString(strings.TrimSuffix(trimmedRight, "\\"))
+			if err != nil {
+				return full.String(), err
+			}
+			continue
+		}
+		full.WriteString(trimmedRight)
+		return full.String(), err
+	}
+}
+
+func printBanner(sh *shell.Shell) {
+	if sh.ColorEnabled {
+		fmt.Printf("\033[1;36mMyshell v%s\033[0m — Hybrid Linux/Windows CLI\n", version)
+		fmt.Println("Type \033[33mhelp\033[0m for commands | \033[33mTab\033[0m autocomplete | \033[33mUp/Down\033[0m history | \033[33mexit\033[0m to quit.")
+	} else {
+		fmt.Printf("Myshell v%s — Hybrid Linux/Windows CLI\n", version)
+		fmt.Println("Type 'help' for commands, 'exit' to quit.")
+	}
+	fmt.Println()
+}

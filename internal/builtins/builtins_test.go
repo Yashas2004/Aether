@@ -41,7 +41,7 @@ func TestRedirectionAndFileOperations(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(origWd) })
 
 	sh, out, errOut := newTestShell(t)
-	if code := sh.Eval(context.Background(), "cd "+dir); code != 0 {
+	if code := sh.Eval(context.Background(), `cd "`+dir+`"`); code != 0 {
 		t.Fatalf("cd failed: %s", errOut.String())
 	}
 

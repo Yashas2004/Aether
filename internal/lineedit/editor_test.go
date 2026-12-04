@@ -81,6 +81,7 @@ func TestEditorCtrlCAndCtrlD(t *testing.T) {
 }
 
 func TestEditorTabCompletion(t *testing.T) {
+	t.Setenv("PATH", "")
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "alpha_report.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)

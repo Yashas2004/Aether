@@ -1,4 +1,5 @@
-# Myshell
+# Aether
+
 
 **A fast, zero-dependency, hybrid Linux/Windows command-line shell written in Go.**
 

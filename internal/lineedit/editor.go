@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -408,15 +410,32 @@ func isCommandPosition(prefixBeforeToken string) bool {
 		strings.HasSuffix(trimmed, "||")
 }
 
-func matchPathExecutables(lowerPrefix string) []string {
-	if lowerPrefix == "" {
-		return nil // avoid dumping thousands of PATH binaries on empty Tab
+type pathEntry struct {
+	name  string
+	lower string
+}
+
+var pathCache = struct {
+	mu        sync.RWMutex
+	pathEnv   string
+	expiresAt time.Time
+	entries   []pathEntry
+}{}
+
+const pathCacheTTL = 30 * time.Second
+
+func cachedPathEntries(pathEnv string) []pathEntry {
+	now := time.Now()
+	pathCache.mu.RLock()
+	if pathCache.pathEnv == pathEnv && now.Before(pathCache.expiresAt) {
+		entries := pathCache.entries
+		pathCache.mu.RUnlock()
+		return entries
 	}
-	pathEnv := os.Getenv("PATH")
-	if pathEnv == "" {
-		return nil
-	}
-	var out []string
+	pathCache.mu.RUnlock()
+
+	seen := make(map[string]bool)
+	var built []pathEntry
 	for _, dir := range filepath.SplitList(pathEnv) {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -427,9 +446,34 @@ func matchPathExecutables(lowerPrefix string) []string {
 				continue
 			}
 			name := e.Name()
-			if strings.HasPrefix(strings.ToLower(name), lowerPrefix) {
-				out = append(out, name)
+			lower := strings.ToLower(name)
+			if !seen[lower] {
+				seen[lower] = true
+				built = append(built, pathEntry{name: name, lower: lower})
 			}
+		}
+	}
+
+	pathCache.mu.Lock()
+	pathCache.pathEnv = pathEnv
+	pathCache.expiresAt = time.Now().Add(pathCacheTTL)
+	pathCache.entries = built
+	pathCache.mu.Unlock()
+	return built
+}
+
+func matchPathExecutables(lowerPrefix string) []string {
+	if lowerPrefix == "" {
+		return nil // avoid dumping thousands of PATH binaries on empty Tab
+	}
+	pathEnv := os.Getenv("PATH")
+	if pathEnv == "" {
+		return nil
+	}
+	var out []string
+	for _, e := range cachedPathEntries(pathEnv) {
+		if strings.HasPrefix(e.lower, lowerPrefix) {
+			out = append(out, e.name)
 		}
 	}
 	return out

@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -173,6 +174,14 @@ func registerSys(sh *shell.Shell) {
 			Usage:    "time <command> [args...]",
 			Summary:  "Measure execution duration of a command",
 			Run:      cmdTime,
+		},
+		{
+			Name:     "metrics",
+			Aliases:  []string{"stats"},
+			Category: "Shell & Environment",
+			Usage:    "metrics [--json | --reset]",
+			Summary:  "Display shell execution telemetry, latency percentiles, and Go memory stats",
+			Run:      cmdMetrics,
 		},
 		{
 			Name:     "true",
@@ -634,6 +643,50 @@ func cmdTime(ctx context.Context, sh *shell.Shell, args []string, ioCfg shell.IO
 	elapsed := time.Since(start)
 	fmt.Fprintf(ioCfg.Err, "\nelapsed: %s\n", elapsed.Round(time.Millisecond))
 	return code
+}
+
+func cmdMetrics(_ context.Context, sh *shell.Shell, args []string, ioCfg shell.IO) int {
+	if sh.Metrics == nil {
+		fmt.Fprintln(ioCfg.Err, "metrics: telemetry unavailable")
+		return 1
+	}
+	jsonOut := false
+	for _, a := range args[1:] {
+		switch a {
+		case "--reset":
+			sh.Metrics.Reset()
+			fmt.Fprintln(ioCfg.Out, "metrics reset")
+			return 0
+		case "--json":
+			jsonOut = true
+		default:
+			fmt.Fprintf(ioCfg.Err, "metrics: unknown flag '%s'\n", a)
+			return 1
+		}
+	}
+
+	snap := sh.Metrics.Snapshot()
+	if jsonOut {
+		enc := json.NewEncoder(ioCfg.Out)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(snap)
+		return 0
+	}
+
+	fmt.Fprintf(ioCfg.Out, "Session Uptime:    %.2fs\n", snap.SessionUptimeSec)
+	fmt.Fprintf(ioCfg.Out, "Commands Executed: %d (failed: %d)\n", snap.CommandsTotal, snap.FailedCommands)
+	fmt.Fprintf(ioCfg.Out, "Dispatch Mix:      %d built-ins | %d external | %d pipelines | %d $(...) substs\n",
+		snap.BuiltinsRun, snap.ExternalsRun, snap.PipelinesRun, snap.SubstitutionsRun)
+	fmt.Fprintf(ioCfg.Out, "Parse Total:       %.3f ms\n", snap.ParseTotalMs)
+	fmt.Fprintf(ioCfg.Out, "Exec Total:        %.3f ms (avg: %.3f ms, p95: %.3f ms, max: %.3f ms)\n",
+		snap.ExecTotalMs, snap.AvgLatencyMs, snap.P95LatencyMs, snap.MaxLatencyMs)
+	fmt.Fprintf(ioCfg.Out, "Go Runtime:        heap=%s total_alloc=%s gc=%d goroutines=%d\n",
+		formatSize(int64(snap.HeapAllocBytes), true),
+		formatSize(int64(snap.TotalAllocBytes), true),
+		snap.NumGC,
+		snap.NumGoroutine,
+	)
+	return 0
 }
 
 func cmdExit(_ context.Context, sh *shell.Shell, args []string, ioCfg shell.IO) int {

@@ -74,3 +74,76 @@ func TestRedirectionAndFileOperations(t *testing.T) {
 		t.Fatalf("expected moved file to exist: %v", err)
 	}
 }
+
+func TestChainingAndAliasesAndEnv(t *testing.T) {
+	sh, out, _ := newTestShell(t)
+
+	code := sh.Eval(context.Background(), `false && echo no || echo yes`)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d", code)
+	}
+	if strings.TrimSpace(out.String()) != "yes" {
+		t.Fatalf("expected 'yes', got %q", out.String())
+	}
+
+	out.Reset()
+	sh.Eval(context.Background(), `export MYSHELL_TEST_VAR=hello_world && echo $MYSHELL_TEST_VAR`)
+	if strings.TrimSpace(out.String()) != "hello_world" {
+		t.Fatalf("expected 'hello_world', got %q", out.String())
+	}
+	sh.Eval(context.Background(), `unset MYSHELL_TEST_VAR`)
+
+	out.Reset()
+	sh.Eval(context.Background(), `alias greet="echo hi" && greet user`)
+	if strings.TrimSpace(out.String()) != "hi user" {
+		t.Fatalf("expected 'hi user', got %q", out.String())
+	}
+
+	out.Reset()
+	sh.Eval(context.Background(), `false; echo $?`)
+	if strings.TrimSpace(out.String()) != "1" {
+		t.Fatalf("expected exit status 1, got %q", out.String())
+	}
+}
+
+func TestSystemBuiltinsSmoke(t *testing.T) {
+	sh, out, errOut := newTestShell(t)
+	for _, cmd := range []string{"pwd", "whoami", "hostname", "uname -a", "sysinfo", "df -h", "ps", "help", "du -sh .", "seq 1 3", "sleep 1ms"} {
+		out.Reset()
+		errOut.Reset()
+		if code := sh.Eval(context.Background(), cmd); code != 0 {
+			t.Fatalf("command %q failed with %d: %s", cmd, code, errOut.String())
+		}
+		if out.Len() == 0 && !strings.HasPrefix(cmd, "sleep") {
+			t.Fatalf("command %q produced empty output", cmd)
+		}
+	}
+}
+
+func TestExtendedBuiltins(t *testing.T) {
+	sh, out, errOut := newTestShell(t)
+	dir := t.TempDir()
+	teeOut := filepath.Join(dir, "tee.txt")
+
+	code := sh.Eval(context.Background(), `seq 1 2 5 | tee "`+teeOut+`" | sha256sum`)
+	if code != 0 {
+		t.Fatalf("pipeline failed: %s", errOut.String())
+	}
+	if !strings.Contains(out.String(), "  -") {
+		t.Fatalf("expected sha256sum stdin output, got %q", out.String())
+	}
+	teeData, err := os.ReadFile(teeOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ReplaceAll(strings.TrimSpace(string(teeData)), "\r\n", "\n") != "1\n3\n5" {
+		t.Fatalf("unexpected tee output: %q", string(teeData))
+	}
+
+	out.Reset()
+	sh.Eval(context.Background(), `basename /a/b/file.txt .txt && dirname /a/b/file.txt`)
+	got := strings.ReplaceAll(strings.TrimSpace(out.String()), "\r\n", "\n")
+	if got != "file\n"+filepath.FromSlash("/a/b") {
+		t.Fatalf("unexpected basename/dirname output: %q", got)
+	}
+}

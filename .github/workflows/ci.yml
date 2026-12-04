@@ -22,10 +22,16 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test with race detector
+      - name: Test with race detector & coverage
         env:
           CGO_ENABLED: "1"
-        run: go test -race -v ./...
+        run: go test -race -coverprofile=coverage.out -v ./...
+
+      - name: Coverage summary
+        run: go tool cover -func=coverage.out
+
+      - name: Benchmarks sanity check
+        run: go test -bench=. -benchtime=10ms -run=NONE ./...
 
       - name: Build binary
         run: go build -ldflags="-s -w" -o myshell${{ runner.os == 'Windows' && '.exe' || '' }} .

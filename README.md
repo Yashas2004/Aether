@@ -164,6 +164,7 @@ go build -ldflags="-s -w" -o myshell.exe .
 - `history [-c | count]` — Inspect or clear command history
 - `source` (`.`) `<script_file>` — Execute commands in the current shell context
 - `time <command> [args...]` — Measure command execution wall time
+- `metrics` (`stats`) `[--json | --reset]` — Runtime telemetry (command counts, parse/exec totals, avg/p95/max latency, Go heap & GC stats)
 - `true`, `false`, `exit` (`quit`) `[code]`
 
 ---
@@ -186,8 +187,11 @@ go vet ./...
 # Full test suite with race detector enabled
 $env:CGO_ENABLED="1"; go test -race -v ./...
 
-# Parser & pipeline microbenchmarks
-go test -bench . -benchmem -run NONE ./internal/parser ./internal/shell
+# Coverage profile
+go test -coverprofile=coverage.out ./...; go tool cover -func=coverage.out
+
+# Full benchmark suite across all packages
+go test -bench . -benchmem -run NONE ./...
 ```
 
 ### Benchmark Snapshot
@@ -196,9 +200,15 @@ Measured on `windows/amd64` (13th Gen Intel Core i5-13450HX):
 
 | Benchmark | Latency | Memory / Op | Allocations / Op |
 | --- | --- | --- | --- |
-| `BenchmarkSplitChain-16` | ~1.24 µs/op | 344 B/op | 12 allocs/op |
-| `BenchmarkParsePipeline-16` | ~8.40 µs/op | 1,872 B/op | 34 allocs/op |
-| `BenchmarkEvalPipeline-16` (4-stage pipeline) | ~276.7 µs/op | 209 KB/op | 89 allocs/op |
+| `BenchmarkSplitChain-16` | ~2.55 µs/op | 344 B/op | 12 allocs/op |
+| `BenchmarkParsePipeline-16` | ~8.46 µs/op | 1,872 B/op | 34 allocs/op |
+| `BenchmarkEvalPipeline-16` (4-stage pipeline) | ~288.5 µs/op | 204 KB/op | 88 allocs/op |
+| `BenchmarkGrepPipeline-16` (`seq 200 \| grep`) | ~767.5 µs/op | 69.6 KB/op | 247 allocs/op |
+| `BenchmarkSortUniq-16` (`seq 100 \| sort \| uniq`) | ~758.8 µs/op | 149.7 KB/op | 445 allocs/op |
+| `BenchmarkEditorReadLine-16` | ~32.3 µs/op | 5.3 KB/op | 64 allocs/op |
+| `BenchmarkDefaultCompleter-16` (TTL-cached `PATH`) | ~992.7 µs/op | 15.3 KB/op | 37 allocs/op |
+
+> Adding a 30-second TTL in-memory `PATH` executable cache in `internal/lineedit` cut Tab completion latency from **76.0 ms** (`2.43 MB`, `29,934 allocs`) down to **0.99 ms** (`15.3 KB`, `37 allocs`)—a **76× speedup**.
 
 ### Design Trade-offs
 
